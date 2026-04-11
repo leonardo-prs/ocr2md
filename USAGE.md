@@ -2,49 +2,152 @@
 
 Convert PDFs and images to Markdown using a vision LLM. No local setup required — just provide your OpenRouter API key.
 
+Available as both a **CLI tool** (install once, use anywhere) and a **Python library** (import in your code).
+
 ---
 
 ## Installation
 
 Requires Python 3.12+.
 
+**CLI tool — install globally with uv:**
+
 ```bash
-pip install pdf-to-md
+uv tool install pdf2md
 ```
 
-Or clone and install locally:
+After this, `pdf2md` is available from any directory in your terminal.
+
+**Python library:**
+
+```bash
+pip install pdf2md
+```
+
+**From source:**
 
 ```bash
 git clone <repo>
 cd pdf2md
-pip install -e .
+uv sync
 ```
 
 ---
 
 ## Setup
 
-Create a `.env` file in your project root or home directory:
+Set your OpenRouter credentials. The easiest way is a `.env` file in your working directory:
 
 ```
 OPENROUTER_API_KEY=sk-or-v1-...
 OPENROUTER_MODEL=google/gemini-2.5-flash-lite-preview-09-2025
 ```
 
-Or export them as environment variables:
+Or as environment variables:
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-v1-...
 export OPENROUTER_MODEL=google/gemini-2.5-flash-lite-preview-09-2025
 ```
 
-The module loads `.env` automatically on first import.
+You can also pass them directly via `--key` / `--model` (CLI) or `api_key=` / `model=` (Python).
 
 ---
 
-## Quick start
+## CLI usage
 
-### Convert a PDF
+### Quick start
+
+```bash
+# Convert a PDF → save to file
+pdf2md document.pdf -o document.md
+
+# Convert a PDF → print to stdout
+pdf2md document.pdf
+
+# OCR an image
+pdf2md scan.png -o scan.md
+
+# Batch images (assembled in order)
+pdf2md page1.png page2.png page3.png -o document.md
+```
+
+### All options
+
+```
+Usage: pdf2md [INPUT]... [OPTIONS]
+
+Arguments:
+  INPUT   One or more files: a PDF, or any number of images.
+
+Options:
+  -o, --output PATH           Write Markdown to this file.
+                              Omit to print to stdout.
+  --pages TEXT                PDF only: pages to convert.
+                              Examples: "1-50", "1,5,10", "all" (default).
+  --dpi INTEGER               PDF only: rasterisation DPI. Default: 150.
+  --grounding/--no-grounding  PDF only: use text layer as context.
+                              Disable for scanned PDFs. Default: on.
+  --toc                       Prepend a Table of Contents.
+  --model TEXT                Override OPENROUTER_MODEL env var.
+  --key TEXT                  Override OPENROUTER_API_KEY env var.
+  --resume PATH               PDF only: resume from an .md.partial file.
+  --progress/--no-progress    Show/hide the progress bar. Default: on.
+  --help                      Show this message and exit.
+```
+
+### CLI examples
+
+**Convert only specific pages:**
+```bash
+pdf2md manual.pdf -o manual.md --pages 1-50
+pdf2md manual.pdf -o manual.md --pages 1,5,10
+```
+
+**Scanned PDF (no text layer):**
+```bash
+pdf2md scan.pdf -o scan.md --no-grounding --dpi 200
+```
+
+**Add a Table of Contents:**
+```bash
+pdf2md document.pdf -o document.md --toc
+```
+
+**Use a different model:**
+```bash
+pdf2md document.pdf -o doc.md --model qwen/qwen2.5-vl-72b-instruct
+```
+
+**Pass API key inline (no .env file):**
+```bash
+OPENROUTER_API_KEY=sk-or-v1-... pdf2md document.pdf -o doc.md
+# or
+pdf2md document.pdf -o doc.md --key sk-or-v1-...
+```
+
+**Pipe stdout to other tools:**
+```bash
+pdf2md document.pdf | grep "section"
+pdf2md document.pdf | wc -l
+pdf2md document.pdf > output.md   # same as -o
+```
+
+**Resume after interruption:**
+```bash
+pdf2md big_document.pdf -o big_document.md --resume big_document.md.partial
+```
+
+**Suppress progress bar (useful in scripts):**
+```bash
+pdf2md document.pdf -o doc.md --no-progress
+```
+
+---
+
+## Python library usage
+
+### Quick start
 
 ```python
 from pdf_to_md import convert_sync
@@ -79,87 +182,69 @@ All images are processed in parallel and assembled into a single Markdown file i
 
 ### Convert only specific pages
 
+```bash
+pdf2md manual.pdf -o manual.md --pages 1-50
+```
 ```python
-md = convert_sync(
-    "manual.pdf",
-    output_path="manual.md",
-    pages="1-50",  # pages 1 through 50
-)
+md = convert_sync("manual.pdf", output_path="manual.md", pages="1-50")
 ```
 
-Page selection formats:
-- `"all"` — every page (default)
-- `"1-50"` — pages 1 through 50
-- `"1,5,10"` — only pages 1, 5, and 10
-- `"1-10,20,50-55"` — combination of ranges and individual pages
+Page selection formats: `"all"` (default), `"1-50"`, `"1,5,10"`, `"1-10,20,50-55"`.
 
-### Get Markdown without writing to disk
+### Get Markdown without writing to disk (Python only)
 
 ```python
 md = convert_sync("document.pdf", output_path=None)
-
-# Now use `md` as a string: send it to an API, database, etc.
-print(md)
+# use `md` however you want — send to DB, API, process further, etc.
 ```
 
 ### Add a Table of Contents
 
+```bash
+pdf2md document.pdf -o document.md --toc
+```
 ```python
-md = convert_sync(
-    "document.pdf",
-    output_path="document.md",
-    toc=True,  # prepend a TOC built from headings
-)
+md = convert_sync("document.pdf", output_path="document.md", toc=True)
 ```
 
 ### Higher quality for scanned documents
 
+```bash
+pdf2md scan.pdf -o scan.md --no-grounding --dpi 200
+```
 ```python
-md = convert_sync(
-    "scan.pdf",
-    output_path="scan.md",
-    dpi=200,        # higher resolution (default 150)
-    grounding=False,  # scanned docs have no text layer
-)
+md = convert_sync("scan.pdf", output_path="scan.md", dpi=200, grounding=False)
 ```
 
 ### Use a different model
 
-```python
-md = convert_sync(
-    "document.pdf",
-    model="qwen/qwen2.5-vl-72b-instruct",  # override default model
-)
+```bash
+pdf2md document.pdf -o doc.md --model qwen/qwen2.5-vl-72b-instruct
 ```
-
-### Pass API key directly
-
 ```python
-md = convert_sync(
-    "document.pdf",
-    api_key="sk-or-v1-your-key-here",  # override env var
-)
+md = convert_sync("document.pdf", model="qwen/qwen2.5-vl-72b-instruct")
 ```
 
 ### Resume after interruption
 
-If a conversion is interrupted (crash, Ctrl+C, rate limit), resume from where it stopped:
+If a conversion is interrupted (crash, Ctrl+C, rate limit), resume:
 
+```bash
+pdf2md big_document.pdf -o big_document.md --resume big_document.md.partial
+```
 ```python
 md = convert_sync(
     "big_document.pdf",
     output_path="big_document.md",
-    resume_path="big_document.md.partial",  # existing partial file
+    resume_path="big_document.md.partial",
 )
 ```
 
-A `.md.partial` file is created after each page and deleted on success.
+A `.md.partial` file is written after each page and deleted on success.
 
 ---
 
-## Async usage
-
-For use inside async applications:
+## Async usage (Python only)
 
 ```python
 import asyncio

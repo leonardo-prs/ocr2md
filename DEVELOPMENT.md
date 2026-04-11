@@ -41,6 +41,36 @@ Output (Markdown string ± file written)
 ### `__init__.py`
 Exports the public API: `convert`, `convert_sync`, `parse_pages`, plus `ConversionConfig`, `PageResult`, and `AdaptiveThrottler` for advanced users.
 
+### `cli.py`
+**~100 lines**
+
+CLI entry point. Thin wrapper over `convert_sync()` — contains zero conversion logic.
+
+Built with [Typer](https://typer.tiangolo.com/). Registered as `pdf2md` command via `[project.scripts]` in `pyproject.toml`:
+
+```toml
+[project.scripts]
+pdf2md = "pdf_to_md.cli:app"
+```
+
+**Responsibilities:**
+- Parse and validate CLI arguments
+- Map CLI flags to `convert_sync()` parameters
+- Handle errors and print friendly messages to stderr
+- Print Markdown to stdout when no `-o` is given
+
+**What it intentionally does NOT do:**
+- Any conversion logic — that all lives in `api.py`
+- Any direct file I/O beyond what `convert_sync()` already handles
+
+**stdout vs. stderr design:**
+- Progress bar always goes to stderr (via `rich.Console(stderr=True)` in `api.py`)
+- Markdown output goes to stdout
+- Error messages go to stderr via `typer.echo(..., err=True)`
+- When stdout is being piped, progress is suppressed automatically
+
+**To extend the CLI**, add new `typer.Option` parameters that map to existing (or new) `convert_sync()` parameters. No other changes needed.
+
 ### `api.py`
 **~250 lines**
 

@@ -1,7 +1,7 @@
 [project]
 name = "pdf2md"
 version = "0.1.0"
-description = "Convert technical PDF documents to Markdown via OpenRouter vision LLM"
+description = "Convert PDFs and images to Markdown using a vision LLM via OpenRouter"
 requires-python = ">=3.12"
 dependencies = [
     "pymupdf>=1.24.0",
@@ -11,7 +11,11 @@ dependencies = [
     "rich>=13.7.0",
     "python-dotenv>=1.0.0",
     "pydantic>=2.7.0",
+    "typer>=0.12.0",
 ]
+
+[project.scripts]
+pdf2md = "pdf_to_md.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["pdf_to_md"]

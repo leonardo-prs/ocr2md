@@ -17,16 +17,29 @@ Convert PDFs and images to Markdown using a vision LLM via [OpenRouter](https://
 
 ## Quick example
 
+**As a CLI tool:**
+
+```bash
+# Install globally
+uv tool install pdf2md
+
+# Convert a PDF
+pdf2md document.pdf -o result.md
+
+# Pipe to stdout
+pdf2md document.pdf | grep "something"
+
+# OCR an image
+pdf2md scan.png -o scan.md
+```
+
+**As a Python library:**
+
 ```python
 from pdf_to_md import convert_sync
 
-# Convert a PDF
 md = convert_sync("manual.pdf", output_path="manual.md")
-
-# OCR an image
 md = convert_sync("scan.png")
-
-# Batch process images
 md = convert_sync(["page1.png", "page2.png", "page3.png"])
 ```
 
@@ -36,8 +49,24 @@ md = convert_sync(["page1.png", "page2.png", "page3.png"])
 
 Requires Python 3.12+.
 
+**Global CLI tool (recommended for command-line use):**
+
 ```bash
-pip install pdf-to-md
+uv tool install pdf2md
+```
+
+**Python library:**
+
+```bash
+pip install pdf2md
+```
+
+**From source:**
+
+```bash
+git clone <repo>
+cd pdf2md
+uv sync
 ```
 
 Then set your OpenRouter API key:
