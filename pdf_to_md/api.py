@@ -1,28 +1,16 @@
-"""pdf_to_md — Convert technical PDFs to Markdown via OpenRouter vision LLM.
+"""pdf_to_md public API.
 
-Quickstart
-----------
-Put your credentials in a .env file at the project root (or export them):
+Two entry points:
 
-    OPENROUTER_API_KEY=sk-or-...
-    OPENROUTER_MODEL=google/gemini-2.5-pro-exp-03-25   # optional default
+    convert_sync(input, ...)   # synchronous — use in scripts
+    convert(input, ...)        # async — use inside async code
 
-Then convert:
+``input`` can be:
+  - a PDF file path (str or Path)           → each page is rasterised + sent to the LLM
+  - a single image file path                → sent directly to the LLM
+  - a list of image file paths              → processed concurrently, assembled in order
 
-    import asyncio
-    from pdf_to_md import convert_pdf
-
-    md = asyncio.run(convert_pdf("manual.pdf"))
-
-Or synchronously:
-
-    from pdf_to_md import convert_pdf_sync
-
-    md = convert_pdf_sync("manual.pdf", pages="1-20")
-
-You can always pass api_key / model explicitly to override the env vars:
-
-    md = convert_pdf_sync("manual.pdf", api_key="sk-or-...", model="...")
+All results are returned as a Markdown string and, optionally, written to disk.
 """
 
 import asyncio
@@ -44,38 +32,65 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 
-from .assembler import _build_toc, assemble
+from .assembler import assemble
 from .converter import FatalAPIError, convert_page
 from .extractor import extract_page_markdown
 from .models import ConversionConfig, PageResult
 from .rasterizer import get_page_count, get_page_image
+from .throttle import AdaptiveThrottler
 
-# Load .env once at import time so env vars are available immediately
 load_dotenv()
 
 logger = logging.getLogger(__name__)
 _console = Console(stderr=True)
+
+_MIME_MAP: dict[str, str] = {
+    ".png":  "image/png",
+    ".jpg":  "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif":  "image/gif",
+    ".bmp":  "image/bmp",
+    ".tiff": "image/tiff",
+    ".tif":  "image/tiff",
+}
+_IMAGE_EXTS = frozenset(_MIME_MAP)
+
+
+# ---------------------------------------------------------------------------
+# Credentials helper
+# ---------------------------------------------------------------------------
+
+def _resolve_credentials(api_key: str | None, model: str | None) -> tuple[str, str]:
+    key = api_key or os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        raise ValueError(
+            "No API key provided. Pass api_key=... or set OPENROUTER_API_KEY."
+        )
+    mdl = model or os.environ.get("OPENROUTER_MODEL")
+    if not mdl:
+        raise ValueError(
+            "No model specified. Pass model=... or set OPENROUTER_MODEL."
+        )
+    return key, mdl
 
 
 # ---------------------------------------------------------------------------
 # Page-range parsing
 # ---------------------------------------------------------------------------
 
-
 def parse_pages(pages_str: str, total: int) -> list[int]:
-    """Parse a page spec like '1-50', '1,5,10', or 'all' → sorted 1-based list."""
+    """Parse a page spec like ``'1-50'``, ``'1,5,10'``, or ``'all'``."""
     if pages_str.lower() == "all":
         return list(range(1, total + 1))
-
     result: set[int] = set()
     for part in pages_str.split(","):
         part = part.strip()
         if "-" in part:
-            start_s, end_s = part.split("-", 1)
-            result.update(range(int(start_s), int(end_s) + 1))
+            a, b = part.split("-", 1)
+            result.update(range(int(a), int(b) + 1))
         else:
             result.add(int(part))
-
     return sorted(p for p in result if 1 <= p <= total)
 
 
@@ -83,58 +98,78 @@ def parse_pages(pages_str: str, total: int) -> list[int]:
 # Partial-file helpers (resume + crash safety)
 # ---------------------------------------------------------------------------
 
-
 def _already_converted(partial_path: Path) -> set[int]:
     if not partial_path.exists():
         return set()
-    text = partial_path.read_text(encoding="utf-8")
-    return {int(m) for m in re.findall(r"<!-- page (\d+) -->", text)}
+    return {int(m) for m in re.findall(r"<!-- page (\d+) -->",
+                                        partial_path.read_text(encoding="utf-8"))}
 
 
 def _append_page(partial_path: Path, result: PageResult) -> None:
     with partial_path.open("a", encoding="utf-8") as f:
         if partial_path.stat().st_size > 0:
             f.write("\n\n---\n\n")
-        f.write(f"<!-- page {result.page_num} -->\n\n")
-        f.write(result.content)
+        f.write(f"<!-- page {result.page_num} -->\n\n{result.content}")
 
 
-def _parse_partial_file(partial_path: Path) -> list[PageResult]:
-    """Parse a .partial file back into PageResult objects (unordered)."""
+def _parse_partial(partial_path: Path) -> list[PageResult]:
     if not partial_path.exists():
         return []
-    text = partial_path.read_text(encoding="utf-8")
     results: list[PageResult] = []
-    for chunk in text.split("\n\n---\n\n"):
+    for chunk in partial_path.read_text(encoding="utf-8").split("\n\n---\n\n"):
         m = re.match(r"<!-- page (\d+) -->\n\n(.*)", chunk, re.DOTALL)
         if m:
-            page_num = int(m.group(1))
-            content = m.group(2).rstrip()
-            failed = content.startswith("<!-- CONVERSION_FAILED")
-            results.append(PageResult(page_num=page_num, content=content, failed=failed))
+            num, content = int(m.group(1)), m.group(2).rstrip()
+            results.append(PageResult(
+                page_num=num,
+                content=content,
+                failed=content.startswith("<!-- CONVERSION_FAILED"),
+            ))
     return results
 
 
 # ---------------------------------------------------------------------------
-# Core async conversion runner
+# Progress bar factory
 # ---------------------------------------------------------------------------
 
+def _make_progress() -> Progress:
+    return Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TimeElapsedColumn(),
+        TimeRemainingColumn(),
+        TextColumn("[cyan]conc={task.fields[conc]}[/cyan]"),
+        TextColumn("[red]{task.fields[failed]} failed[/red]"),
+        console=_console,
+    )
 
-async def _run_conversion(
+
+# ---------------------------------------------------------------------------
+# PDF runner
+# ---------------------------------------------------------------------------
+
+async def _run_pdf(
     config: ConversionConfig,
     partial_path: Path,
-    show_progress: bool = True,
+    show_progress: bool,
 ) -> None:
-    """Convert all pages not yet present in the partial file."""
-    already_done = _already_converted(partial_path)
+    """Convert all un-converted pages of a PDF using the adaptive throttler.
 
+    Rasterisation (CPU) runs outside the concurrency slot so it never
+    occupies an API permit while doing local work.
+    The throttler starts at ``len(remaining)`` — every page fires at once —
+    and backs off only if the API starts rate-limiting.
+    """
+    already_done = _already_converted(partial_path)
     doc = fitz.open(str(config.pdf_path))
-    pages_to_convert = config.pages or list(range(1, doc.page_count + 1))
-    remaining = [p for p in pages_to_convert if p not in already_done]
+    all_pages = config.pages or list(range(1, doc.page_count + 1))
+    remaining = [p for p in all_pages if p not in already_done]
 
     if already_done and show_progress:
         _console.print(
-            f"[yellow]Resuming: {len(already_done)} pages already done, "
+            f"[yellow]Resuming: {len(already_done)} done, "
             f"{len(remaining)} remaining.[/yellow]"
         )
 
@@ -142,190 +177,247 @@ async def _run_conversion(
         doc.close()
         return
 
-    sem = asyncio.Semaphore(config.concurrency)
+    # Start at exactly the number of pages to convert — fire everything at once.
+    throttler = AdaptiveThrottler(initial=len(remaining))
     failed_count = 0
+    loop = asyncio.get_running_loop()
 
-    async def process_page(page_num: int) -> PageResult:
+    def _rasterise(page_num: int) -> tuple[bytes, str]:
+        image_bytes = get_page_image(doc, page_num - 1, config.dpi)
+        grounding   = extract_page_markdown(doc, page_num - 1) if config.grounding else ""
+        return image_bytes, grounding
+
+    async def process(page_num: int) -> PageResult:
         nonlocal failed_count
-        async with sem:
-            image_bytes = get_page_image(doc, page_num - 1, config.dpi)
-            grounding = (
-                extract_page_markdown(doc, page_num - 1) if config.grounding else ""
+        # Step 1 — rasterise outside the slot (CPU work, no API permit consumed)
+        image_bytes, grounding = await loop.run_in_executor(None, _rasterise, page_num)
+        # Step 2 — acquire slot, call API
+        async with throttler.slot():
+            result = await convert_page(
+                image_bytes, grounding, config, page_num, throttler=throttler
             )
-            result = await convert_page(image_bytes, grounding, config, page_num)
-            _append_page(partial_path, result)
-            if result.failed:
-                failed_count += 1
-            return result
+        # Step 3 — bookkeeping
+        _append_page(partial_path, result)
+        if result.failed:
+            failed_count += 1
+        else:
+            await throttler.maybe_probe_up()
+        return result
 
     if show_progress:
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            MofNCompleteColumn(),
-            TimeElapsedColumn(),
-            TimeRemainingColumn(),
-            TextColumn("[red]{task.fields[failed]} failed[/red]"),
-            console=_console,
-        ) as progress:
+        with _make_progress() as progress:
             task = progress.add_task(
                 f"Converting {config.pdf_path.name}",
-                total=len(remaining),
-                failed=0,
+                total=len(remaining), conc=len(remaining), failed=0,
             )
-
-            async def tracked(page_num: int) -> PageResult:
-                result = await process_page(page_num)
-                progress.update(task, advance=1, failed=failed_count)
-                return result
-
+            async def tracked(p: int) -> PageResult:
+                r = await process(p)
+                progress.update(task, advance=1, conc=throttler.current, failed=failed_count)
+                return r
             await asyncio.gather(*[tracked(p) for p in remaining])
     else:
-        await asyncio.gather(*[process_page(p) for p in remaining])
+        await asyncio.gather(*[process(p) for p in remaining])
 
     doc.close()
+
+
+# ---------------------------------------------------------------------------
+# Image runner
+# ---------------------------------------------------------------------------
+
+async def _run_images(
+    paths: list[Path],
+    config: ConversionConfig,
+    show_progress: bool,
+) -> list[PageResult]:
+    """OCR a list of images concurrently with the adaptive throttler."""
+    throttler = AdaptiveThrottler(initial=len(paths))
+    failed_count = 0
+    loop = asyncio.get_running_loop()
+
+    async def process(idx: int, path: Path) -> PageResult:
+        nonlocal failed_count
+        mime        = _MIME_MAP.get(path.suffix.lower(), "image/png")
+        image_bytes = await loop.run_in_executor(None, path.read_bytes)
+        async with throttler.slot():
+            result = await convert_page(
+                image_bytes, "", config, page_num=idx,
+                mime_type=mime, throttler=throttler,
+            )
+        if result.failed:
+            failed_count += 1
+        else:
+            await throttler.maybe_probe_up()
+        return result
+
+    if show_progress:
+        with _make_progress() as progress:
+            task = progress.add_task(
+                "OCR images", total=len(paths), conc=len(paths), failed=0,
+            )
+            async def tracked(idx: int, path: Path) -> PageResult:
+                r = await process(idx, path)
+                progress.update(task, advance=1, conc=throttler.current, failed=failed_count)
+                return r
+            results = await asyncio.gather(*[tracked(i + 1, p) for i, p in enumerate(paths)])
+    else:
+        results = await asyncio.gather(*[process(i + 1, p) for i, p in enumerate(paths)])
+
+    return list(results)
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
-
-async def convert_pdf(
-    pdf_path: str | Path,
+async def convert(
+    input: str | Path | list[str | Path],
     *,
-    api_key: str | None = None,
-    model: str | None = None,
-    output_path: str | Path | None = None,
-    pages: str = "all",
-    dpi: int = 150,
-    concurrency: int = 3,
-    grounding: bool = True,
-    toc: bool = False,
-    show_progress: bool = True,
-    resume_path: str | Path | None = None,
+    api_key:       str | None        = None,
+    model:         str | None        = None,
+    output_path:   str | Path | None = None,
+    pages:         str               = "all",
+    dpi:           int               = 150,
+    grounding:     bool              = True,
+    toc:           bool              = False,
+    show_progress: bool              = True,
+    resume_path:   str | Path | None = None,
 ) -> str:
-    """Convert a PDF file to Markdown using an OpenRouter vision LLM.
+    """Convert a PDF or image(s) to Markdown using an OpenRouter vision LLM.
 
     Parameters
     ----------
-    pdf_path:
-        Path to the input PDF.
+    input:
+        - Path to a **PDF** file → each page is rasterised and converted.
+        - Path to a single **image** (PNG, JPG, WEBP, GIF, BMP, TIFF).
+        - **List** of image paths → processed concurrently, assembled in order.
     api_key:
-        OpenRouter API key.  Falls back to the ``OPENROUTER_API_KEY`` env var
-        (or .env file).
+        OpenRouter API key.  Falls back to ``OPENROUTER_API_KEY`` env var.
     model:
-        OpenRouter model ID, e.g. ``"google/gemini-2.5-pro-exp-03-25"``.
-        Falls back to the ``OPENROUTER_MODEL`` env var.
+        OpenRouter model ID.  Falls back to ``OPENROUTER_MODEL`` env var.
     output_path:
-        Where to write the final .md file.  If omitted the result is only
-        returned as a string (no file is written).
+        Where to write the ``.md`` file.  Omit to return only the string.
     pages:
-        Page selection: ``"all"``, ``"1-50"``, ``"1,5,10"``, etc.
+        PDF only — page selection: ``"all"``, ``"1-50"``, ``"1,5,10"``, etc.
     dpi:
-        Rasterisation DPI.  Higher = better quality, larger request payload.
-    concurrency:
-        Max parallel LLM requests.
+        PDF only — rasterisation DPI (default 150).
     grounding:
-        Pass the PDF text layer to the LLM as grounding context (recommended).
+        PDF only — send the text layer alongside the image to reduce
+        hallucinations in identifiers, table values, etc.  Default ``True``.
+        Automatically disabled for image inputs.
     toc:
-        Prepend a Table of Contents generated from headings.
+        Prepend a Table of Contents built from headings.  Default ``False``.
     show_progress:
-        Print a rich progress bar to stderr.
+        Print a rich progress bar to stderr.  Default ``True``.
     resume_path:
-        Path to an existing ``.md.partial`` file to resume from.
+        PDF only — path to an existing ``.md.partial`` file to resume from.
 
     Returns
     -------
     str
         The complete Markdown document.
-
-    Raises
-    ------
-    FatalAPIError
-        On HTTP 401 (invalid key) or 402 (insufficient credits).
-    FileNotFoundError
-        If *pdf_path* does not exist.
-    ValueError
-        If no API key or model can be resolved.
     """
-    pdf_path = Path(pdf_path)
-    if not pdf_path.exists():
-        raise FileNotFoundError(f"PDF not found: {pdf_path}")
+    key, mdl = _resolve_credentials(api_key, model)
 
-    # Resolve credentials from args → env
-    resolved_key = api_key or os.environ.get("OPENROUTER_API_KEY")
-    if not resolved_key:
+    # ── Dispatch: list of images ──────────────────────────────────────────────
+    if isinstance(input, list):
+        paths = [Path(p) for p in input]
+        for p in paths:
+            if not p.exists():
+                raise FileNotFoundError(f"Image not found: {p}")
+        config = ConversionConfig(api_key=key, model=mdl, grounding=False, ocr_mode=True)
+        if show_progress:
+            _console.print(f"[bold]pdf-to-md[/bold] · {len(paths)} images · model: {mdl}")
+        results = await _run_images(paths, config, show_progress)
+        md = assemble(results, toc=toc)
+        if output_path:
+            Path(output_path).write_text(md, encoding="utf-8")
+            if show_progress:
+                _console.print(f"[green]Done.[/green] Output: {output_path}")
+        return md
+
+    # ── Dispatch: single file (PDF or image) ─────────────────────────────────
+    path = Path(input)
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {path}")
+
+    suffix = path.suffix.lower()
+
+    # ── Single image ─────────────────────────────────────────────────────────
+    if suffix in _IMAGE_EXTS:
+        mime        = _MIME_MAP[suffix]
+        image_bytes = path.read_bytes()
+        config      = ConversionConfig(api_key=key, model=mdl, grounding=False, ocr_mode=True)
+        if show_progress:
+            _console.print(f"[bold]pdf-to-md[/bold] · {path.name} · model: {mdl}")
+        result = await convert_page(image_bytes, "", config, page_num=1, mime_type=mime)
+        if result.failed:
+            raise RuntimeError(f"OCR failed for {path}: LLM returned empty content.")
+        md = result.content
+        if output_path:
+            Path(output_path).write_text(md, encoding="utf-8")
+            if show_progress:
+                _console.print(f"[green]Done.[/green] Output: {output_path}")
+        return md
+
+    # ── PDF ───────────────────────────────────────────────────────────────────
+    if suffix != ".pdf":
         raise ValueError(
-            "No API key provided. Pass api_key=... or set OPENROUTER_API_KEY "
-            "in your environment or .env file."
+            f"Unsupported file type: '{suffix}'. "
+            "Pass a .pdf, an image, or a list of images."
         )
 
-    resolved_model = model or os.environ.get("OPENROUTER_MODEL")
-    if not resolved_model:
-        raise ValueError(
-            "No model specified. Pass model=... or set OPENROUTER_MODEL "
-            "in your environment or .env file."
-        )
-
-    # Resolve output / partial paths
-    if output_path is not None:
-        output_path = Path(output_path)
-        partial_path = output_path.with_suffix(".md.partial")
+    out = Path(output_path) if output_path else None
+    if out:
+        partial = out.with_suffix(".md.partial")
     else:
-        partial_path = pdf_path.with_suffix(".md.partial")
+        partial = path.with_suffix(".md.partial")
+    if resume_path:
+        partial = Path(resume_path)
 
-    if resume_path is not None:
-        partial_path = Path(resume_path)
-
-    total_pages = get_page_count(str(pdf_path))
-    page_list = parse_pages(pages, total_pages)
+    total_pages = get_page_count(str(path))
+    page_list   = parse_pages(pages, total_pages)
 
     config = ConversionConfig(
-        pdf_path=pdf_path,
-        output_path=output_path or pdf_path.with_suffix(".md"),
-        model=resolved_model,
-        dpi=dpi,
-        pages=page_list,
-        concurrency=concurrency,
-        api_key=resolved_key,
-        grounding=grounding,
+        pdf_path    = path,
+        output_path = out or path.with_suffix(".md"),
+        model       = mdl,
+        dpi         = dpi,
+        pages       = page_list,
+        api_key     = key,
+        grounding   = grounding,
     )
 
     if show_progress:
         _console.print(
-            f"[bold]pdf-to-md[/bold] · {pdf_path.name} · "
-            f"{len(page_list)} pages · model: {resolved_model} · dpi: {dpi}"
+            f"[bold]pdf-to-md[/bold] · {path.name} · "
+            f"{len(page_list)} pages · model: {mdl} · dpi: {dpi}"
         )
 
-    await _run_conversion(config, partial_path, show_progress)
+    await _run_pdf(config, partial, show_progress)
 
-    # Reconstruct from partial file in correct page order
-    all_results = _parse_partial_file(partial_path)
-    final_text = assemble(all_results, toc=toc)
+    all_results = _parse_partial(partial)
+    md = assemble(all_results, toc=toc)
 
-    if output_path is not None:
-        output_path.write_text(final_text, encoding="utf-8")
+    if out:
+        out.write_text(md, encoding="utf-8")
         if show_progress:
-            _console.print(f"[green]Done.[/green] Output: {output_path}")
+            _console.print(f"[green]Done.[/green] Output: {out}")
 
-    partial_path.unlink(missing_ok=True)
-    return final_text
+    partial.unlink(missing_ok=True)
+    return md
 
 
-def convert_pdf_sync(
-    pdf_path: str | Path,
+def convert_sync(
+    input: str | Path | list[str | Path],
     *,
     api_key: str | None = None,
-    model: str | None = None,
+    model:   str | None = None,
     **kwargs,
 ) -> str:
-    """Synchronous wrapper around :func:`convert_pdf`.
+    """Synchronous wrapper around :func:`convert`.
 
-    Suitable for scripts and notebooks.  In async contexts use
-    ``await convert_pdf(...)`` directly.
+    Identical parameters. Use in scripts or notebooks; use ``await convert(...)``
+    inside async code.
     """
-    return asyncio.run(
-        convert_pdf(pdf_path, api_key=api_key, model=model, **kwargs)
-    )
+    return asyncio.run(convert(input, api_key=api_key, model=model, **kwargs))

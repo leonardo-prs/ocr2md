@@ -1,10 +1,12 @@
-from .api import convert_pdf, convert_pdf_sync, parse_pages
+from .api import convert, convert_sync, parse_pages
 from .models import ConversionConfig, PageResult
+from .throttle import AdaptiveThrottler
 
 __all__ = [
-    "convert_pdf",
-    "convert_pdf_sync",
+    "convert",
+    "convert_sync",
     "parse_pages",
     "ConversionConfig",
     "PageResult",
+    "AdaptiveThrottler",
 ]

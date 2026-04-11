@@ -7,8 +7,7 @@ def assemble(results: list[PageResult], toc: bool = False) -> str:
     parts: list[str] = []
 
     for result in sorted(results, key=lambda r: r.page_num):
-        parts.append(f"<!-- page {result.page_num} -->")
-        parts.append(result.content)
+        parts.append(f"<!-- page {result.page_num} -->\n\n{result.content}")
 
     combined = "\n\n---\n\n".join(parts)
 
