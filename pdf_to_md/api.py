@@ -17,9 +17,9 @@ import asyncio
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import fitz
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.progress import (
@@ -157,14 +157,13 @@ async def _run_pdf(
 ) -> None:
     """Convert all un-converted pages of a PDF using the adaptive throttler.
 
-    Rasterisation (CPU) runs outside the concurrency slot so it never
-    occupies an API permit while doing local work.
-    The throttler starts at ``len(remaining)`` — every page fires at once —
-    and backs off only if the API starts rate-limiting.
+    Rasterisation (CPU) runs in a dedicated thread pool and outside the
+    concurrency slot so it never occupies an API permit while doing local work.
+    The throttler starts at ``len(remaining)`` and backs off on 429s.
     """
     already_done = _already_converted(partial_path)
-    doc = fitz.open(str(config.pdf_path))
-    all_pages = config.pages or list(range(1, doc.page_count + 1))
+    total_pages = get_page_count(str(config.pdf_path))
+    all_pages = config.pages or list(range(1, total_pages + 1))
     remaining = [p for p in all_pages if p not in already_done]
 
     if already_done and show_progress:
@@ -174,51 +173,65 @@ async def _run_pdf(
         )
 
     if not remaining:
-        doc.close()
         return
 
-    # Start at exactly the number of pages to convert — fire everything at once.
     throttler = AdaptiveThrottler(initial=len(remaining))
     failed_count = 0
     loop = asyncio.get_running_loop()
 
-    def _rasterise(page_num: int) -> tuple[bytes, str]:
-        image_bytes = get_page_image(doc, page_num - 1, config.dpi)
-        grounding   = extract_page_markdown(doc, page_num - 1) if config.grounding else ""
-        return image_bytes, grounding
+    # Dedicated thread pool so CPU-bound rasterisation is capped independently
+    # of the API throttler.
+    cpu_workers = min(os.cpu_count() or 4, 8)
+    with ThreadPoolExecutor(max_workers=cpu_workers, thread_name_prefix="raster") as cpu_pool:
+        mime_type = (
+            "image/jpeg" if config.image_format.lower() in ("jpeg", "jpg")
+            else "image/png"
+        )
 
-    async def process(page_num: int) -> PageResult:
-        nonlocal failed_count
-        # Step 1 — rasterise outside the slot (CPU work, no API permit consumed)
-        image_bytes, grounding = await loop.run_in_executor(None, _rasterise, page_num)
-        # Step 2 — acquire slot, call API
-        async with throttler.slot():
-            result = await convert_page(
-                image_bytes, grounding, config, page_num, throttler=throttler
+        def _rasterise(page_num: int) -> tuple[bytes, str]:
+            image_bytes = get_page_image(
+                str(config.pdf_path),
+                page_num - 1,
+                dpi=config.dpi,
+                fmt=config.image_format,
+                quality=config.jpeg_quality,
             )
-        # Step 3 — bookkeeping
-        _append_page(partial_path, result)
-        if result.failed:
-            failed_count += 1
+            grounding = ""
+            if config.grounding:
+                grounding = extract_page_markdown(str(config.pdf_path), page_num - 1)
+            return image_bytes, grounding
+
+        async def process(page_num: int) -> PageResult:
+            nonlocal failed_count
+            # Step 1 — rasterise outside the slot (CPU work, no API permit consumed)
+            image_bytes, grounding = await loop.run_in_executor(cpu_pool, _rasterise, page_num)
+            # Step 2 — acquire slot, call API
+            async with throttler.slot():
+                result = await convert_page(
+                    image_bytes, grounding, config, page_num,
+                    mime_type=mime_type, throttler=throttler,
+                )
+            # Step 3 — bookkeeping
+            _append_page(partial_path, result)
+            if result.failed:
+                failed_count += 1
+            else:
+                await throttler.maybe_probe_up()
+            return result
+
+        if show_progress:
+            with _make_progress() as progress:
+                task = progress.add_task(
+                    f"Converting {config.pdf_path.name}",
+                    total=len(remaining), conc=len(remaining), failed=0,
+                )
+                async def tracked(p: int) -> PageResult:
+                    r = await process(p)
+                    progress.update(task, advance=1, conc=throttler.current, failed=failed_count)
+                    return r
+                await asyncio.gather(*[tracked(p) for p in remaining])
         else:
-            await throttler.maybe_probe_up()
-        return result
-
-    if show_progress:
-        with _make_progress() as progress:
-            task = progress.add_task(
-                f"Converting {config.pdf_path.name}",
-                total=len(remaining), conc=len(remaining), failed=0,
-            )
-            async def tracked(p: int) -> PageResult:
-                r = await process(p)
-                progress.update(task, advance=1, conc=throttler.current, failed=failed_count)
-                return r
-            await asyncio.gather(*[tracked(p) for p in remaining])
-    else:
-        await asyncio.gather(*[process(p) for p in remaining])
-
-    doc.close()
+            await asyncio.gather(*[process(p) for p in remaining])
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +291,9 @@ async def convert(
     output_path:   str | Path | None = None,
     pages:         str               = "all",
     dpi:           int               = 150,
-    grounding:     bool              = True,
+    grounding:     bool              = False,
+    image_format:  str               = "jpeg",
+    jpeg_quality:  int               = 85,
     toc:           bool              = False,
     show_progress: bool              = True,
     resume_path:   str | Path | None = None,
@@ -303,8 +318,14 @@ async def convert(
         PDF only — rasterisation DPI (default 150).
     grounding:
         PDF only — send the text layer alongside the image to reduce
-        hallucinations in identifiers, table values, etc.  Default ``True``.
-        Automatically disabled for image inputs.
+        hallucinations.  Default ``False`` (vision-only is faster and
+        usually sufficient).  Requires ``pymupdf4llm`` to be installed.
+    image_format:
+        PDF only — ``"jpeg"`` or ``"png"``.  JPEG produces smaller
+        payloads (faster uploads).  Default ``"jpeg"``.
+    jpeg_quality:
+        PDF only — JPEG quality 1-100 when ``image_format="jpeg"``.
+        Default 85.
     toc:
         Prepend a Table of Contents built from headings.  Default ``False``.
     show_progress:
@@ -379,19 +400,22 @@ async def convert(
     page_list   = parse_pages(pages, total_pages)
 
     config = ConversionConfig(
-        pdf_path    = path,
-        output_path = out or path.with_suffix(".md"),
-        model       = mdl,
-        dpi         = dpi,
-        pages       = page_list,
-        api_key     = key,
-        grounding   = grounding,
+        pdf_path     = path,
+        output_path  = out or path.with_suffix(".md"),
+        model        = mdl,
+        dpi          = dpi,
+        pages        = page_list,
+        api_key      = key,
+        grounding    = grounding,
+        image_format = image_format,
+        jpeg_quality = jpeg_quality,
     )
 
     if show_progress:
+        fmt_label = f"{image_format}" if image_format.lower() != "jpeg" else f"jpeg q{jpeg_quality}"
         _console.print(
             f"[bold]pdf-to-md[/bold] · {path.name} · "
-            f"{len(page_list)} pages · model: {mdl} · dpi: {dpi}"
+            f"{len(page_list)} pages · model: {mdl} · dpi: {dpi} · {fmt_label}"
         )
 
     await _run_pdf(config, partial, show_progress)

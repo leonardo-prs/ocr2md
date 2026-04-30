@@ -59,7 +59,7 @@ You can also pass them directly via `--key` / `--model` (CLI) or `api_key=` / `m
 ### Quick start
 
 ```bash
-# Convert a PDF → save to file
+# Convert a PDF → save to file (JPEG by default)
 pdf2md document.pdf -o document.md
 
 # Convert a PDF → print to stdout
@@ -87,7 +87,9 @@ Options:
                               Examples: "1-50", "1,5,10", "all" (default).
   --dpi INTEGER               PDF only: rasterisation DPI. Default: 150.
   --grounding/--no-grounding  PDF only: use text layer as context.
-                              Disable for scanned PDFs. Default: on.
+                              Default: off. Requires pymupdf4llm.
+  --format TEXT               PDF only: image format. "jpeg" (default) or "png".
+  --quality INTEGER           PDF only: JPEG quality 1-100. Default: 85.
   --toc                       Prepend a Table of Contents.
   --model TEXT                Override OPENROUTER_MODEL env var.
   --key TEXT                  Override OPENROUTER_API_KEY env var.
@@ -104,9 +106,19 @@ pdf2md manual.pdf -o manual.md --pages 1-50
 pdf2md manual.pdf -o manual.md --pages 1,5,10
 ```
 
-**Scanned PDF (no text layer):**
+**Higher quality with PNG (lossless, larger payload):**
 ```bash
-pdf2md scan.pdf -o scan.md --no-grounding --dpi 200
+pdf2md document.pdf -o doc.md --format png --dpi 200
+```
+
+**Adjust JPEG quality:**
+```bash
+pdf2md document.pdf -o doc.md --quality 95
+```
+
+**Enable text-layer grounding (requires pymupdf4llm):**
+```bash
+pdf2md critical.pdf -o critical.md --grounding
 ```
 
 **Add a Table of Contents:**
@@ -207,14 +219,38 @@ pdf2md document.pdf -o document.md --toc
 md = convert_sync("document.pdf", output_path="document.md", toc=True)
 ```
 
-### Higher quality for scanned documents
+### Control image format and quality
 
 ```bash
-pdf2md scan.pdf -o scan.md --no-grounding --dpi 200
+# Smallest payload (default)
+pdf2md doc.pdf -o doc.md --format jpeg --quality 85
+
+# Highest fidelity
+pdf2md doc.pdf -o doc.md --format png --dpi 200
 ```
+
 ```python
-md = convert_sync("scan.pdf", output_path="scan.md", dpi=200, grounding=False)
+# Smallest payload (default)
+md = convert_sync("doc.pdf", image_format="jpeg", jpeg_quality=85)
+
+# Highest fidelity
+md = convert_sync("doc.pdf", image_format="png", dpi=200)
 ```
+
+### Enable grounding for critical documents
+
+```bash
+pdf2md datasheet.pdf -o datasheet.md --grounding
+```
+
+```python
+md = convert_sync("datasheet.pdf", grounding=True)
+```
+
+> **Note:** grounding requires `pymupdf4llm` to be installed separately:
+> ```bash
+> pip install pymupdf4llm
+> ```
 
 ### Use a different model
 
@@ -289,6 +325,15 @@ You'll see the live concurrency cap (`conc=N`) in the progress bar as it adjusts
 
 **No manual configuration required.** The throttler finds the optimal concurrency for your API account automatically.
 
+### Reducing payload size
+
+By default, PDF pages are rasterised to **JPEG** (quality 85) which is typically 60–80% smaller than PNG. This means:
+- Faster uploads
+- Lower latency per request
+- Potentially lower costs on some providers
+
+If you need lossless quality for documents with fine detail, use `--format png`.
+
 ---
 
 ## Choosing a model
@@ -325,6 +370,14 @@ Set `OPENROUTER_MODEL` in `.env` or pass `model=` explicitly:
 md = convert_sync("doc.pdf", model="google/gemini-2.5-flash-lite-preview-09-2025")
 ```
 
+### "pymupdf4llm not found" when using `--grounding`
+
+Grounding is disabled by default. If you enable it with `--grounding`, you must install the optional dependency:
+
+```bash
+pip install pymupdf4llm
+```
+
 ### Conversion is slow
 
 The module processes all pages in parallel automatically. If it's still slow:
@@ -332,6 +385,7 @@ The module processes all pages in parallel automatically. If it's still slow:
 - Check your API rate limits on [openrouter.ai](https://openrouter.ai)
 - Watch the `conc=N` indicator in the progress bar — it shows the current parallelism
 - If you're hitting rate limits frequently, wait a bit before retrying
+- Ensure you're using JPEG (default) rather than PNG for smaller uploads
 
 ### Some pages fail
 
@@ -346,12 +400,7 @@ Check the progress bar's `failed` counter. Common causes:
 
 For PDFs with thousands of pages, memory usage can spike due to parallel processing.
 
-Reduce DPI:
-```python
-md = convert_sync("huge.pdf", dpi=100)  # default 150
-```
-
-Or convert in chunks:
+Reduce DPI or convert in chunks:
 ```python
 md1 = convert_sync("huge.pdf", pages="1-1000")
 md2 = convert_sync("huge.pdf", pages="1001-2000")
@@ -372,7 +421,9 @@ Synchronous conversion. Blocking call.
 - `output_path` — Where to save the `.md` file (skip if `None`)
 - `pages` — PDF only: page selection (default `"all"`)
 - `dpi` — PDF only: rasterisation DPI (default `150`)
-- `grounding` — PDF only: use text layer as context (default `True`)
+- `grounding` — PDF only: use text layer as context (default `False`). Requires `pymupdf4llm`.
+- `image_format` — PDF only: `"jpeg"` (default) or `"png"`
+- `jpeg_quality` — PDF only: JPEG quality 1-100 (default `85`)
 - `toc` — Prepend table of contents (default `False`)
 - `show_progress` — Show progress bar on stderr (default `True`)
 - `resume_path` — PDF only: path to a `.md.partial` file to resume from
@@ -403,16 +454,6 @@ from pdf_to_md import parse_pages
 
 pages = parse_pages("1-5,10,20-25", total=100)
 # returns: [1, 2, 3, 4, 5, 10, 20, 21, 22, 23, 24, 25]
-```
-
----
-
-## Examples
-
-See `test_convert.py` in the repository for 10 real-world usage examples.
-
-```bash
-python test_convert.py
 ```
 
 ---

@@ -8,7 +8,7 @@ Convert PDFs and images to Markdown using a vision LLM via [OpenRouter](https://
 
 ## What it does
 
-- **PDF → Markdown:** each page is rasterised and sent to the LLM, alongside the PDF text layer as grounding context
+- **PDF → Markdown:** each page is rasterised to JPEG and sent to the LLM for vision-based transcription
 - **Images → Markdown:** PNG, JPG, WEBP, GIF, BMP, TIFF all supported
 - **Batch processing:** convert thousands of pages with automatic parallel processing and adaptive rate limiting
 - **Resume on interrupt:** crash-safe — incomplete conversions can be resumed
@@ -23,7 +23,7 @@ Convert PDFs and images to Markdown using a vision LLM via [OpenRouter](https://
 # Install globally
 uv tool install pdf2md
 
-# Convert a PDF
+# Convert a PDF (JPEG by default, fast uploads)
 pdf2md document.pdf -o result.md
 
 # Pipe to stdout
@@ -31,6 +31,9 @@ pdf2md document.pdf | grep "something"
 
 # OCR an image
 pdf2md scan.png -o scan.md
+
+# Higher quality (PNG lossless)
+pdf2md document.pdf -o result.md --format png
 ```
 
 **As a Python library:**
@@ -97,9 +100,11 @@ All items are dispatched at once. If the API rate-limits you (HTTP 429), concurr
 
 Each completed page is written to a `.md.partial` file immediately. If the process crashes, resume with `resume_path=...` and pick up where it left off.
 
-### Grounding context
+### Vision-first conversion
 
-For PDFs, the text layer is extracted and sent to the LLM alongside the page image. This reduces hallucinations in table values, register names, code identifiers, etc.
+By default, pages are sent to the LLM as **JPEG images** — smaller payloads mean faster uploads and lower latency. The vision model reads content directly from the image, so no local text extraction is performed.
+
+> **Optional grounding:** for documents where exact transcription of identifiers or numbers is critical, you can enable `--grounding` to send the PDF text layer alongside the image. Requires installing `pymupdf4llm` separately.
 
 ### Multiple output formats
 
@@ -114,6 +119,7 @@ For PDFs, the text layer is extracted and sent to the LLM alongside the page ima
 ## Performance
 
 - **Speed:** pages are processed in parallel; typical document (50 pages) converts in 10–30 seconds
+- **Payload:** JPEG output is ~60–80% smaller than PNG, reducing upload time and API latency
 - **Cost:** ~$0.04 per 100 pages on the default model (google/gemini-2.5-flash-lite)
 - **Reliability:** failed pages are marked `<!-- CONVERSION_FAILED page N -->` but don't abort the run
 
@@ -158,7 +164,6 @@ See [openrouter.ai/models](https://openrouter.ai/models) for the full list.
 ## Getting help
 
 - Check [USAGE.md](USAGE.md) for examples and troubleshooting
-- Look at `test_convert.py` for 10 real-world usage patterns
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for technical details
 
 ---

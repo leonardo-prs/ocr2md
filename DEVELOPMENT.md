@@ -12,8 +12,8 @@ User input (PDF or image)
 [API] convert_sync / convert
     ↓
 [_run_pdf / _run_images]  ← dispatcher
-    ├─→ [Rasteriser]      (PDF → PNG bytes, in thread pool)
-    ├─→ [Extractor]       (PDF text layer → grounding)
+    ├─→ [Rasteriser]      (PDF → JPEG/PNG bytes, in dedicated CPU thread pool)
+    ├─→ [Extractor]       (PDF text layer → grounding, lazy import, optional)
     ├─→ [AdaptiveThrottler]  (concurrency control)
     └─→ [converter.convert_page]  (async OpenRouter HTTP call)
     ↓
@@ -24,15 +24,21 @@ Output (Markdown string ± file written)
 
 ### Key design principles
 
-1. **Rasterisation outside the concurrency slot** — PDF rendering (CPU-bound) happens in a thread pool executor, not while holding an API permit. This prevents CPU work from blocking other requests.
+1. **Rasterisation outside the concurrency slot** — PDF rendering (CPU-bound) happens in a dedicated thread pool, not while holding an API permit. This prevents CPU work from blocking other requests.
 
-2. **Adaptive concurrency** — starts with `initial = len(items)` (fire everything at once) and automatically reduces on 429s, then probes upward during clean periods. No manual tuning.
+2. **Dedicated CPU thread pool** — `_run_pdf` creates a `ThreadPoolExecutor(max_workers=min(CPU, 8))` exclusively for rasterisation. This caps local CPU usage independently of API concurrency, preventing machine saturation on large PDFs.
 
-3. **Async-first, sync wrapper** — the core pipeline is async (`convert()` and `_run_pdf()` / `_run_images()`). `convert_sync()` wraps it with `asyncio.run()`.
+3. **Thread-safe rasterisation** — each worker thread opens its own `fitz.Document`. The document object is never shared across threads, eliminating race conditions.
 
-4. **Resume safety** — each completed page is appended to a `.md.partial` file immediately. Allows crash recovery without re-processing.
+4. **Adaptive concurrency** — starts with `initial = len(items)` (fire everything at once) and automatically reduces on 429s, then probes upward during clean periods. No manual tuning.
 
-5. **Two entry points, one code path** — `convert()` and `convert_sync()` call the same underlying async functions; input type (PDF, single image, list) is detected once and dispatched to the appropriate runner.
+5. **Async-first, sync wrapper** — the core pipeline is async (`convert()` and `_run_pdf()` / `_run_images()`). `convert_sync()` wraps it with `asyncio.run()`.
+
+6. **Resume safety** — each completed page is appended to a `.md.partial` file immediately. Allows crash recovery without re-processing.
+
+7. **Lazy imports** — `pymupdf4llm` is only imported when `grounding=True`. Vision-only workflows never load it, reducing startup time and memory footprint.
+
+8. **Two entry points, one code path** — `convert()` and `convert_sync()` call the same underlying async functions; input type (PDF, single image, list) is detected once and dispatched to the appropriate runner.
 
 ---
 
@@ -42,7 +48,7 @@ Output (Markdown string ± file written)
 Exports the public API: `convert`, `convert_sync`, `parse_pages`, plus `ConversionConfig`, `PageResult`, and `AdaptiveThrottler` for advanced users.
 
 ### `cli.py`
-**~100 lines**
+**~120 lines**
 
 CLI entry point. Thin wrapper over `convert_sync()` — contains zero conversion logic.
 
@@ -72,21 +78,22 @@ pdf2md = "pdf_to_md.cli:app"
 **To extend the CLI**, add new `typer.Option` parameters that map to existing (or new) `convert_sync()` parameters. No other changes needed.
 
 ### `api.py`
-**~250 lines**
+**~280 lines**
 
 Main entry point. Contains:
 - `convert()` / `convert_sync()` — unified public API
-- `_run_pdf()` — PDF conversion pipeline (rasterise in executor, then process via throttler)
+- `_run_pdf()` — PDF conversion pipeline (rasterise in dedicated executor, then process via throttler)
 - `_run_images()` — image batch pipeline (read in executor, then process via throttler)
 - Helpers: `parse_pages()`, `_resolve_credentials()`, `_already_converted()`, `_append_page()`, `_parse_partial()`, `_make_progress()`
 
 **Critical decisions:**
-- Rasterisation and text extraction run in `loop.run_in_executor(None, _rasterise, page_num)` — parallelises CPU work without blocking the event loop
+- Rasterisation runs in `loop.run_in_executor(cpu_pool, _rasterise, page_num)` using a dedicated `ThreadPoolExecutor` capped at `min(os.cpu_count(), 8)` workers. This separates CPU load from API concurrency.
+- Text extraction (grounding) also runs inside `_rasterise` in the same CPU pool, but only when `config.grounding` is `True`.
 - `await throttler.maybe_probe_up()` is called after every success to gradually recover concurrency during clean periods
 - Partial file is written immediately after each page to enable resume
 
 ### `converter.py`
-**~160 lines**
+**~190 lines**
 
 Low-level API interaction. Contains:
 - `convert_page()` — main worker function; accepts pre-rendered image bytes and calls OpenRouter
@@ -125,7 +132,7 @@ Real-time adaptive concurrency controller. Custom asyncio-compatible semaphore w
 - 429 events tracked in a sliding window; window is pruned by `_prune()` called from `record_429()` and `maybe_probe_up()`
 
 ### `prompts.py`
-**~50 lines**
+**~100 lines**
 
 Prompt templates. Two families:
 
@@ -137,30 +144,35 @@ Prompt templates. Two families:
    - For arbitrary images without PDF context
    - Simpler prompt, same output format
 
-Both prompts now mention academic/technical documents generically, no embedded-systems bias.
+Both prompts mention academic/technical documents generically, no embedded-systems bias.
 
 **To modify:**
 - Edit the `_USER_PROMPT_*` or `_OCR_USER_PROMPT` strings directly
 - `build_prompt(grounding_text)` returns the final prompt with grounding text injected
 
 ### `rasterizer.py`
-**~35 lines**
+**~60 lines**
 
-PyMUPDF wrapper. Converts PDF pages to PNG bytes.
+PyMuPDF wrapper. Thread-safe PDF page rasterisation.
 
 - `get_page_count()` — count pages in a PDF
-- `get_page_image()` — render a page at a given DPI, normalize rotation, return PNG bytes
+- `get_page_image()` — render a page at a given DPI, normalize rotation, return image bytes (JPEG or PNG)
+- `get_page_dimensions()` — return page size in points
 
-**Important:** rotation is corrected so content is always upright before rendering.
+**Important changes:**
+- `get_page_image()` now accepts `fmt` ("jpeg" or "png") and `quality` (1-100 for JPEG)
+- Each call opens its own `fitz.Document` — fully thread-safe, no shared state
+- Rotation is corrected so content is always upright before rendering
+- JPEG output produces significantly smaller payloads than PNG (~60–80% reduction)
 
 ### `extractor.py`
-**~15 lines**
+**~20 lines**
 
-PyMUPDF4LLM wrapper. Extracts the text layer from a PDF page.
+Lazy text-layer extractor. Uses `pymupdf4llm` only when grounding is enabled.
 
-- `extract_page_markdown()` — returns the text layer as Markdown (or empty string if no text layer)
+- `extract_page_markdown()` — returns the text layer as Markdown (or empty string if no text layer / import fails)
 
-Used as grounding context to reduce hallucinations in table values, identifiers, etc.
+The `import pymupdf4llm` happens inside the function, not at module load time. If the package is not installed, the function gracefully returns `""`.
 
 ### `assembler.py`
 **~50 lines**
@@ -172,10 +184,10 @@ Assembles converted pages into a final document.
 - `_to_anchor()` — converts heading text to GitHub-style anchor links
 
 ### `models.py`
-**~20 lines**
+**~25 lines**
 
 Pydantic models:
-- `ConversionConfig` — holds all configuration for a conversion run (PDF path, model, API key, DPI, etc.)
+- `ConversionConfig` — holds all configuration for a conversion run (PDF path, model, API key, DPI, image format, JPEG quality, etc.)
 - `PageResult` — output of a single page conversion (page number, content, failed flag)
 
 ---
@@ -271,6 +283,7 @@ pytest tests/
 - `tests/test_throttle.py` — test shrink/grow logic, floor/ceiling
 - `tests/test_assembler.py` — verify Markdown assembly, TOC generation
 - `tests/test_converter.py` — mock OpenRouter API, test retry logic
+- `tests/test_rasterizer.py` — verify thread-safe rendering, JPEG/PNG output
 
 ### Integration tests
 
@@ -336,19 +349,21 @@ Visit [openrouter.ai](https://openrouter.ai) dashboard to see:
 
 ### Memory
 
-- Each page is rasterised to PNG in memory (~200 KB per page at 150 DPI)
-- Executor thread pool is limited by `loop.run_in_executor()` (default: min(32, cpu_count + 4))
-- For huge PDFs, memory can spike if thousands of pages are being rasterised in parallel
+- Each page is rasterised to JPEG in memory (~50–100 KB per page at 150 DPI / quality 85)
+- Dedicated CPU thread pool is capped at `min(os.cpu_count(), 8)` workers
+- For huge PDFs, the CPU pool prevents unbounded memory growth from parallel rasterisation
 
-**Mitigation:** reduce `dpi` or process in chunks
+**Mitigation:** reduce `dpi`, lower JPEG quality, or process in chunks
 
 ### CPU
 
-Rasterisation is CPU-bound and runs in a thread pool, not blocking the async loop.
+Rasterisation is CPU-bound and runs in a dedicated thread pool, not blocking the async loop. The pool size is intentionally limited to avoid saturating the host machine.
 
 ### Network
 
 OpenRouter is geographically distributed. Latency is typically 0.5s–2s per request.
+
+JPEG payloads are 60–80% smaller than PNG, which noticeably reduces upload time and can lower latency on slower connections.
 
 ---
 
@@ -374,6 +389,10 @@ If you do CPU work inside the slot, you waste an API permit. All CPU work should
 
 The current code appends to `.md.partial` synchronously in the main thread (blocking). This is intentional — we want to guarantee the page is on disk before the task is marked complete. Don't make it async without careful thought.
 
+### 6. Sharing `fitz.Document` across threads
+
+`fitz.Document` is **not thread-safe**. The current code opens a new document inside each `_rasterise` call. Never refactor this to share a single document object across the thread pool.
+
 ---
 
 ## Extending the module
@@ -392,13 +411,13 @@ The current code appends to `.md.partial` synchronously in the main thread (bloc
 
 ### Add caching
 
-Cache pages by hash (PDF + page number + DPI + model) to avoid re-converting identical pages:
+Cache pages by hash (PDF + page number + DPI + model + image_format) to avoid re-converting identical pages:
 
 ```python
 import hashlib
 
 cache_key = hashlib.sha256(
-    f"{pdf_path}:{page_num}:{dpi}:{model}".encode()
+    f"{pdf_path}:{page_num}:{dpi}:{model}:{image_format}".encode()
 ).hexdigest()
 
 if cache_key in disk_cache:

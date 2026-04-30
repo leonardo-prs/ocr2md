@@ -19,6 +19,7 @@ Funciona como:
 - Documentação completa (USAGE.md para usuários, DEVELOPMENT.md para devs)
 - Adaptive concurrency automático (sem configuração manual)
 - Crash-safe com resume via `.md.partial`
+- Thread-safe rasterização (cada worker abre seu próprio documento)
 
 ---
 
@@ -32,8 +33,8 @@ pdf2md/
   │   ├── cli.py                 (CLI entry point — pdf2md command)
   │   ├── converter.py           (OpenRouter HTTP calls)
   │   ├── throttle.py            (adaptive concurrency)
-  │   ├── rasterizer.py          (PDF → PNG)
-  │   ├── extractor.py           (PDF text layer)
+  │   ├── rasterizer.py          (PDF → JPEG/PNG, thread-safe)
+  │   ├── extractor.py           (PDF text layer, lazy import)
   │   ├── assembler.py           (PageResult[] → Markdown)
   │   ├── prompts.py             (prompt templates)
   │   └── models.py              (Pydantic models)
@@ -70,13 +71,16 @@ pdf2md document.pdf -o result.md
 pdf2md scan.png
 pdf2md page1.png page2.png page3.png -o doc.md --toc
 
+# JPEG padrão (rápido) — ou PNG para máxima qualidade
+pdf2md doc.pdf -o doc.md --format png --dpi 200
+
 # Ver todas as opções
 pdf2md --help
 ```
 
 ---
 
-## Recuros principais
+## Recursos principais
 
 ### Adaptive Concurrency
 - Começa com concurrency = número de páginas (dispara tudo de uma vez)
@@ -89,8 +93,18 @@ pdf2md --help
 - Resume: `convert_sync(..., resume_path="doc.md.partial")`
 - Arquivo é deletado automaticamente ao sucesso
 
-### Grounding Context
-Para PDFs, a camada de texto é extraída e enviada junto com a imagem para reduzir hallucinations em valores de tabelas, identificadores, etc.
+### Vision-First Conversion
+- Por padrão, páginas são rasterizadas para **JPEG** (qualidade 85) e enviadas diretamente à LLM vision
+- Payload ~60–80% menor que PNG → uploads mais rápidos e menor latência
+- Zero processamento local de texto no caminho padrão
+
+### Grounding Context (opcional)
+Para documentos críticos onde a transcrição exata de identificadores/números é essencial, ative `--grounding` para enviar a camada de texto junto com a imagem. Requer instalação separada do `pymupdf4llm`.
+
+### Thread-Safe Rasterização
+- Cada thread do pool de CPU abre seu próprio `fitz.Document`
+- Elimina race conditions em documentos grandes
+- Pool de CPU dedicado e limitado (max 8 workers)
 
 ### Output Quality
 - Markdown tables, fenced code blocks, LaTeX, footnotes preservadas
@@ -129,14 +143,16 @@ convert_sync("doc.pdf", api_key="sk-or-v1-...", model="...")
 
 ## Dependências
 
+Obrigatórias (instaladas automaticamente):
 - **pymupdf** — PDF rendering
-- **pymupdf4llm** — PDF text extraction
 - **httpx** — HTTP client
-- **tenacity** — retry logic
 - **rich** — progress bars + formatted output
 - **pydantic** — data validation
 - **python-dotenv** — .env loading
 - **typer** — CLI framework
+
+Opcionais:
+- **pymupdf4llm** — PDF text extraction (só necessário se usar `--grounding`)
 
 ---
 
@@ -172,8 +188,8 @@ User input (PDF ou imagem)
 [convert_sync / convert]
     ↓
 [_run_pdf / _run_images]
-    ├─→ Rasterização (thread pool, fora do slot)
-    ├─→ Extração de grounding (thread pool, fora do slot)
+    ├─→ Rasterização (thread pool dedicado, fora do slot, thread-safe)
+    ├─→ Extração de grounding (thread pool, lazy import, opcional)
     ├─→ AdaptiveThrottler (controle de concurrency)
     └─→ convert_page (chamada HTTP OpenRouter)
     ↓
@@ -182,13 +198,17 @@ User input (PDF ou imagem)
 Markdown (string ± arquivo salvo)
 ```
 
-**Princípio-chave:** CPU work (rasterização) acontece em thread pool, nunca dentro de um slot de concurrency. Slots são só para rede.
+**Princípios-chave:**
+- CPU work (rasterização) acontece em pool dedicado, nunca dentro de um slot de concurrency
+- Cada worker é thread-safe (próprio fitz.Document)
+- Lazy imports para mínimo overhead em workflows vision-only
 
 ---
 
 ## Performance
 
 - **Velocidade:** 50 páginas em ~10-30s (com adaptive concurrency)
+- **Payload:** JPEG gera arquivos 60-80% menores que PNG
 - **Custo:** ~$0.04 por 100 páginas no modelo padrão
 - **Taxa de sucesso:** páginas que falham são marcadas `<!-- CONVERSION_FAILED -->`, mas não abortam a execução
 
@@ -215,4 +235,4 @@ Markdown (string ± arquivo salvo)
 
 ---
 
-**Última atualização:** 10 de Abril de 2026
+**Última atualização:** 30 de Abril de 2026

@@ -71,9 +71,9 @@ def main(
         typer.Option(
             "--grounding/--no-grounding",
             help="PDF only: use the text layer as context to reduce hallucinations. "
-                 "Disable for scanned PDFs with no text layer.",
+                 "Requires pymupdf4llm. Default is off for faster vision-only conversion.",
         ),
-    ] = True,
+    ] = False,
     toc: Annotated[
         bool,
         typer.Option(
@@ -97,6 +97,20 @@ def main(
             show_default=False,
         ),
     ] = None,
+    image_format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            help='PDF only: image format sent to the LLM. "jpeg" (default, smaller) or "png" (lossless).',
+        ),
+    ] = "jpeg",
+    jpeg_quality: Annotated[
+        int,
+        typer.Option(
+            "--quality",
+            help="PDF only: JPEG quality (1-100) when format is jpeg. Default: 85.",
+        ),
+    ] = 85,
     resume: Annotated[
         Optional[Path],
         typer.Option(
@@ -152,6 +166,8 @@ def main(
             pages=pages,
             dpi=dpi,
             grounding=grounding,
+            image_format=image_format,
+            jpeg_quality=jpeg_quality,
             toc=toc,
             show_progress=show_progress,
             resume_path=resume,
