@@ -294,6 +294,7 @@ async def convert(
     grounding:     bool              = False,
     image_format:  str               = "jpeg",
     jpeg_quality:  int               = 85,
+    prompt_path:   str | Path | None = None,
     toc:           bool              = False,
     show_progress: bool              = True,
     resume_path:   str | Path | None = None,
@@ -326,6 +327,9 @@ async def convert(
     jpeg_quality:
         PDF only — JPEG quality 1-100 when ``image_format="jpeg"``.
         Default 85.
+    prompt_path:
+        Path to a custom prompt Markdown file.  If omitted, the default
+        ``prompt.md`` in the project root is used.
     toc:
         Prepend a Table of Contents built from headings.  Default ``False``.
     show_progress:
@@ -346,7 +350,10 @@ async def convert(
         for p in paths:
             if not p.exists():
                 raise FileNotFoundError(f"Image not found: {p}")
-        config = ConversionConfig(api_key=key, model=mdl, grounding=False, ocr_mode=True)
+        config = ConversionConfig(
+            api_key=key, model=mdl, grounding=False, ocr_mode=True,
+            prompt_path=Path(prompt_path) if prompt_path else None,
+        )
         if show_progress:
             _console.print(f"[bold]pdf-to-md[/bold] · {len(paths)} images · model: {mdl}")
         results = await _run_images(paths, config, show_progress)
@@ -368,7 +375,10 @@ async def convert(
     if suffix in _IMAGE_EXTS:
         mime        = _MIME_MAP[suffix]
         image_bytes = path.read_bytes()
-        config      = ConversionConfig(api_key=key, model=mdl, grounding=False, ocr_mode=True)
+        config      = ConversionConfig(
+            api_key=key, model=mdl, grounding=False, ocr_mode=True,
+            prompt_path=Path(prompt_path) if prompt_path else None,
+        )
         if show_progress:
             _console.print(f"[bold]pdf-to-md[/bold] · {path.name} · model: {mdl}")
         result = await convert_page(image_bytes, "", config, page_num=1, mime_type=mime)
@@ -409,6 +419,7 @@ async def convert(
         grounding    = grounding,
         image_format = image_format,
         jpeg_quality = jpeg_quality,
+        prompt_path  = Path(prompt_path) if prompt_path else None,
     )
 
     if show_progress:

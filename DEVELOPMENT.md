@@ -104,7 +104,8 @@ Low-level API interaction. Contains:
 **Key details:**
 - Detects 429s and raises `RateLimitError` (caller notifies throttler)
 - Retry logic distinguishes fatal errors (401, 402, 404) from retryable ones (429, 500, 502, 503, 504, timeouts)
-- Grounding text is injected into the system prompt if provided
+- **Prompt loading:** `_load_prompt()` reads the prompt from disk on every API call. Priority: `config.prompt_path` → `prompt.md` in project root. Raises `FileNotFoundError` if neither exists.
+- **Grounding injection:** if `grounding_text` is provided and the prompt contains `{grounding}`, it is replaced with the extracted text layer.
 - Base64-encoded images are sent in the request payload
 
 ### `throttle.py`
@@ -187,8 +188,28 @@ Assembles converted pages into a final document.
 **~25 lines**
 
 Pydantic models:
-- `ConversionConfig` — holds all configuration for a conversion run (PDF path, model, API key, DPI, image format, JPEG quality, etc.)
+- `ConversionConfig` — holds all configuration for a conversion run (PDF path, model, API key, DPI, image format, JPEG quality, prompt path, etc.)
 - `PageResult` — output of a single page conversion (page number, content, failed flag)
+
+### `prompt.md` (project root)
+**User-editable**
+
+The entire LLM behaviour is driven by this file. It is read fresh on every API call, so edits take effect immediately without restarting the process.
+
+**Resolution order:**
+1. `config.prompt_path` (CLI: `--prompt`, Python: `prompt_path=`)
+2. `prompt.md` in the project root (same directory as `pyproject.toml`)
+
+If neither exists, `converter.py` raises `FileNotFoundError`.
+
+**Grounding placeholder:**
+If the prompt contains the literal string `{grounding}` and `grounding=True` is set, the extracted text layer is substituted in place of that token. This allows custom prompts to decide exactly where and how grounding context appears.
+
+**Prompt design tips:**
+- Keep the prompt in English for best results with most vision LLMs
+- Include explicit negative examples (what NOT to do) to reduce hallucinated "corrections"
+- For complex diagrams that Mermaid cannot represent, instruct the model to output `[DIAGRAM: <description>]` instead
+- The prompt is the entire user message; the system message is a minimal fallback (`_SYSTEM_PROMPT` in `converter.py`)
 
 ---
 

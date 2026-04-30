@@ -111,6 +111,14 @@ def main(
             help="PDF only: JPEG quality (1-100) when format is jpeg. Default: 85.",
         ),
     ] = 85,
+    prompt: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--prompt",
+            help="Path to a custom prompt Markdown file. Overrides the default prompt.md.",
+            show_default=False,
+        ),
+    ] = None,
     resume: Annotated[
         Optional[Path],
         typer.Option(
@@ -168,6 +176,7 @@ def main(
             grounding=grounding,
             image_format=image_format,
             jpeg_quality=jpeg_quality,
+            prompt_path=prompt,
             toc=toc,
             show_progress=show_progress,
             resume_path=resume,

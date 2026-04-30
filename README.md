@@ -90,6 +90,25 @@ Or create a `.env` file in your project directory.
 
 ---
 
+## Customisable prompts
+
+The entire transcription behaviour is controlled by a `prompt.md` file in the project root. Edit this file to change how the LLM handles:
+
+- Mathematical expressions (LaTeX)
+- Diagrams and flowcharts (Mermaid)
+- Image relevance assessment
+- Output formatting rules
+
+You can also pass a custom prompt file per conversion:
+
+```bash
+pdf2md document.pdf -o result.md --prompt my-prompt.md
+```
+
+See `prompt.md` in the project root for the default prompt and examples.
+
+---
+
 ## Key features
 
 ### Adaptive concurrency

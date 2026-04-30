@@ -13,6 +13,7 @@ class ConversionConfig(BaseModel):
     ocr_mode:      bool         = False  # True → generic OCR prompts
     image_format:  str          = "jpeg"   # "png" or "jpeg"
     jpeg_quality:  int          = 85
+    prompt_path:   Path | None  = None   # custom prompt.md override
 
 
 class PageResult(BaseModel):

@@ -3,11 +3,11 @@
 import asyncio
 import base64
 import logging
+from pathlib import Path
 
 import httpx
 
 from .models import ConversionConfig, PageResult
-from .prompts import OCR_SYSTEM_PROMPT, SYSTEM_PROMPT, build_ocr_prompt, build_prompt
 from .throttle import AdaptiveThrottler
 
 logger = logging.getLogger(__name__)
@@ -17,6 +17,40 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 # Retry delays (seconds) on transient errors — 429s are handled by the
 # throttler, but we still retry them here so the page doesn't just fail.
 _RETRY_DELAYS = [2, 4, 8]
+
+# Fallback minimal system prompt (only used if prompt.md has no system section)
+_SYSTEM_PROMPT = (
+    "You are a precise document transcription engine. "
+    "Convert the provided image into clean, faithful, structured Markdown."
+)
+
+
+def _resolve_prompt_path(config: ConversionConfig) -> Path:
+    """Determine which prompt file to use.
+
+    Priority:
+    1. config.prompt_path (user override via --prompt)
+    2. prompt.md in the project root (package directory)
+    """
+    if config.prompt_path is not None:
+        return Path(config.prompt_path)
+
+    # Project root = directory where this file lives (pdf_to_md/)
+    pkg_dir = Path(__file__).resolve().parent
+    project_root = pkg_dir.parent
+    default_prompt = project_root / "prompt.md"
+    return default_prompt
+
+
+def _load_prompt(config: ConversionConfig) -> str:
+    """Load the user prompt text from disk."""
+    path = _resolve_prompt_path(config)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Prompt file not found: {path}\n"
+            f"Create a prompt.md in the project root, or pass --prompt / prompt_path=."
+        )
+    return path.read_text(encoding="utf-8").strip()
 
 
 class FatalAPIError(Exception):
@@ -50,22 +84,6 @@ async def convert_page(
     The caller is responsible for rasterising the page *before* calling this
     function — rasterisation must happen outside the throttler slot so it does
     not consume a concurrency permit while doing local CPU work.
-
-    Parameters
-    ----------
-    image_bytes:
-        PNG (or other image) bytes for the page.
-    grounding_text:
-        Text layer extracted from the PDF page (may be empty string).
-    config:
-        Conversion configuration.
-    page_num:
-        1-based page number (used for logging and the PageResult).
-    mime_type:
-        MIME type of image_bytes (default: image/png).
-    throttler:
-        Optional AdaptiveThrottler instance.  When provided, 429 responses
-        are reported back to it so it can adjust concurrency in real time.
     """
     try:
         content = await _call_with_retry(
@@ -98,7 +116,6 @@ async def _call_with_retry(
         except FatalAPIError:
             raise
         except RateLimitError as exc:
-            # Tell the throttler so it can reduce concurrency globally
             if throttler is not None:
                 throttler.record_429()
             last_exc = exc
@@ -131,17 +148,16 @@ async def _call_api(
     b64 = base64.b64encode(image_bytes).decode()
     image_url = f"data:{mime_type};base64,{b64}"
 
-    if config.ocr_mode:
-        system = OCR_SYSTEM_PROMPT
-        prompt_text = build_ocr_prompt()
-    else:
-        system = SYSTEM_PROMPT
-        prompt_text = build_prompt(grounding_text if config.grounding else None)
+    prompt_text = _load_prompt(config)
+
+    # Inject grounding text if available and if the prompt references {grounding}
+    if grounding_text and "{grounding}" in prompt_text:
+        prompt_text = prompt_text.replace("{grounding}", grounding_text)
 
     payload = {
         "model": config.model,
         "messages": [
-            {"role": "system", "content": system},
+            {"role": "system", "content": _SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": [

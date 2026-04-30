@@ -93,6 +93,8 @@ Options:
   --toc                       Prepend a Table of Contents.
   --model TEXT                Override OPENROUTER_MODEL env var.
   --key TEXT                  Override OPENROUTER_API_KEY env var.
+  --prompt PATH               Path to a custom prompt Markdown file.
+                              Overrides the default prompt.md.
   --resume PATH               PDF only: resume from an .md.partial file.
   --progress/--no-progress    Show/hide the progress bar. Default: on.
   --help                      Show this message and exit.
@@ -218,6 +220,22 @@ pdf2md document.pdf -o document.md --toc
 ```python
 md = convert_sync("document.pdf", output_path="document.md", toc=True)
 ```
+
+### Customise the transcription prompt
+
+The default `prompt.md` in the project root controls how the LLM transcribes every page. You can edit it to adjust LaTeX handling, diagram output (Mermaid), image relevance rules, and more.
+
+Use a custom prompt file for a single conversion:
+
+```bash
+pdf2md document.pdf -o doc.md --prompt my-prompt.md
+```
+
+```python
+md = convert_sync("document.pdf", prompt_path="my-prompt.md")
+```
+
+The prompt file is plain Markdown. The LLM receives its contents as the user message alongside each page image. You can include `{grounding}` as a placeholder if you want the PDF text layer injected when `grounding=True`.
 
 ### Control image format and quality
 
