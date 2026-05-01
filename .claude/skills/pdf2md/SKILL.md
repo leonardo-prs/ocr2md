@@ -14,7 +14,7 @@ description: >
 
 # pdf2md — Conversão de PDF/Imagem para Markdown
 
-Ferramenta que converte PDFs e imagens em Markdown usando visão LLM (via OpenRouter).
+Ferramenta que converte PDFs e imagens em Markdown usando visão LLM (OpenRouter, Opencode Go, ou qualquer provedor OpenAI-compatible).
 Disponível como **CLI** (instalada globalmente) e **biblioteca Python** (importável em scripts).
 
 ---
@@ -22,15 +22,36 @@ Disponível como **CLI** (instalada globalmente) e **biblioteca Python** (import
 ## Pré-requisitos
 
 ### Credenciais
-Necessário: chave OpenRouter + modelo. Resolvidos nesta ordem:
+Necessário: chave de API + modelo. Resolvidos nesta ordem:
 
-1. Variáveis de ambiente (`.env` no diretório de trabalho ou exportadas no shell):
-   ```
-   OPENROUTER_API_KEY=sk-or-v1-...
-   OPENROUTER_MODEL=google/gemini-2.5-flash-lite-preview-09-2025
-   ```
-2. Passadas explicitamente via `--key`/`--model` (CLI) ou `api_key=`/`model=` (Python)
+**Modo padrão (OpenRouter):**
+```
+OPENROUTER_API_KEY=sk-or-v1-...
+OPENROUTER_MODEL=google/gemini-2.5-flash-lite-preview-09-2025
+```
 
+**Modo preset por provedor (recomendado para múltiplos provedores):**
+```
+# Opencode Go
+OPENCODE_GO_API_KEY=sk-...
+OPENCODE_GO_MODEL=qwen3.5-plus
+
+# Opencode Zen
+OPENCODE_ZEN_API_KEY=sk-...
+OPENCODE_ZEN_MODEL=hy3-preview-free
+```
+Use com `--provider opencode-go` ou `--provider opencode-zen`.
+
+**Modo genérico (qualquer provedor OpenAI-compatible):**
+```
+API_BASE_URL=https://opencode.ai/zen/go/v1/chat/completions
+API_KEY=...
+MODEL=kimi-k2.6
+```
+
+> Ao usar `--provider`, as variáveis com prefixo (e.g. `OPENCODE_GO_API_KEY`) têm prioridade.  
+> Ao usar `API_BASE_URL`, o provedor é detectado automaticamente e os headers são adaptados.  
+> Variáveis `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` funcionam como fallback legado.  
 > Se o usuário não mencionou credenciais, verifique se existe `.env` antes de pedir. Se não houver, pergunte onde estão.
 
 ### Instalação da CLI (caso não esteja disponível)
@@ -88,8 +109,10 @@ pdf2md doc.pdf -o doc.md --model qwen/qwen2.5-vl-72b-instruct
 | `--dpi INT` | DPI para rasterização (PDF) | `150` |
 | `--grounding/--no-grounding` | Usar camada de texto como contexto | ativado |
 | `--toc` | Adicionar Sumário ao início | desativado |
-| `--model TEXT` | ID do modelo OpenRouter | `OPENROUTER_MODEL` |
-| `--key TEXT` | Chave da API | `OPENROUTER_API_KEY` |
+| `--model TEXT` | ID do modelo | `OPENROUTER_MODEL` / `MODEL` |
+| `--key TEXT` | Chave da API | `OPENROUTER_API_KEY` / `API_KEY` |
+| `--base-url TEXT` | URL da API (ex: `https://opencode.ai/zen/go/v1/chat/completions`) | `API_BASE_URL` |
+| `--provider TEXT` | Preset do provedor: `openrouter`, `opencode-go`, `opencode-zen` | — |
 | `--resume PATH` | Retomar de arquivo `.md.partial` | — |
 | `--progress/--no-progress` | Barra de progresso no stderr | ativado |
 
@@ -129,8 +152,8 @@ md = convert_sync(["page1.png", "page2.png", "page3.png"], output_path="doc.md")
 ```python
 md = convert_sync(
     input,               # str | Path | list[str|Path] — PDF, imagem, ou lista de imagens
-    api_key=None,        # str — substitui OPENROUTER_API_KEY
-    model=None,          # str — substitui OPENROUTER_MODEL
+    api_key=None,        # str — substitui OPENROUTER_API_KEY / API_KEY
+    model=None,          # str — substitui OPENROUTER_MODEL / MODEL
     output_path=None,    # str | Path — onde salvar (None = só retornar a string)
     pages="all",         # str — "all", "1-50", "1,5,10" (só PDF)
     dpi=150,             # int — DPI da rasterização (só PDF)
@@ -138,6 +161,8 @@ md = convert_sync(
     toc=False,           # bool — adicionar Sumário
     show_progress=True,  # bool — barra de progresso no stderr
     resume_path=None,    # str | Path — retomar de .md.partial (só PDF)
+    base_url=None,       # str — URL da API (ex: https://opencode.ai/zen/go/v1/chat/completions)
+    provider=None,       # str — preset: "openrouter", "opencode-go", "opencode-zen"
 )
 ```
 
@@ -220,6 +245,7 @@ md = convert_sync(
 
 ## Modelos disponíveis
 
+### OpenRouter
 | Modelo | Recomendado para |
 |--------|-----------------|
 | `google/gemini-2.5-flash-lite-preview-09-2025` | Padrão — melhor custo-benefício |
@@ -227,17 +253,30 @@ md = convert_sync(
 | `qwen/qwen2.5-vl-72b-instruct` | Melhor precisão OCR |
 | `mistralai/pixtral-12b` | Modelo compacto da Mistral |
 
+### Opencode Go
+| Modelo | Recomendado para |
+|--------|-----------------|
+| `kimi-k2.6` | Excelente para código e OCR |
+| `kimi-k2.5` | Bom equilíbrio custo/benefício |
+| `glm-5.1` | Alta qualidade geral |
+| `glm-5` | Custo mais baixo |
+| `deepseek-v4-flash` | Muito rápido e econômico |
+| `deepseek-v4-pro` | Alta qualidade |
+| `qwen3.6-plus` / `qwen3.5-plus` | Modelos Alibaba Qwen |
+| `minimax-m2.7` / `minimax-m2.5` | Modelos MiniMax |
+
 ---
 
 ## Erros comuns e soluções
 
 | Erro | Causa | Solução |
 |------|-------|---------|
-| `No API key provided` | Chave não encontrada | Criar `.env` com `OPENROUTER_API_KEY` |
-| `No model specified` | Modelo não definido | Adicionar `OPENROUTER_MODEL` no `.env` ou passar `model=` |
+| `No API key provided` | Chave não encontrada | Criar `.env` com `OPENROUTER_API_KEY`, `OPENCODE_GO_API_KEY`, ou `API_KEY` |
+| `No model specified` | Modelo não definido | Adicionar `OPENROUTER_MODEL`, `OPENCODE_GO_MODEL`, ou `MODEL` no `.env` ou passar `model=` |
 | `File not found` | Caminho incorreto | Verificar o caminho do arquivo |
-| `FatalAPIError` (401) | Chave inválida | Verificar a chave no dashboard OpenRouter |
-| `FatalAPIError` (402) | Sem créditos | Recarregar créditos no OpenRouter |
+| `FatalAPIError` (401) | Chave inválida | Verificar a chave no dashboard do provedor |
+| `FatalAPIError` (402) | Sem créditos | Recarregar créditos no provedor |
+| `FatalAPIError` (404) | Modelo não encontrado | Verificar se o ID do modelo existe no provedor configurado |
 | Páginas com `<!-- CONVERSION_FAILED page N -->` | Falha pontual | A conversão continua; re-rodar com `--resume` resolve |
 
 ---

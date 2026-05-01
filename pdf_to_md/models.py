@@ -14,6 +14,8 @@ class ConversionConfig(BaseModel):
     image_format:  str          = "jpeg"   # "png" or "jpeg"
     jpeg_quality:  int          = 85
     prompt_path:   Path | None  = None   # custom prompt.md override
+    base_url:      str | None   = None   # LLM API base URL (e.g. OpenRouter or Opencode Go)
+    provider:      str | None   = None   # Provider name (e.g. openrouter, opencode-go, opencode-zen)
 
 
 class PageResult(BaseModel):

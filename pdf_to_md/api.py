@@ -61,7 +61,49 @@ _IMAGE_EXTS = frozenset(_MIME_MAP)
 # Credentials helper
 # ---------------------------------------------------------------------------
 
-def _resolve_credentials(api_key: str | None, model: str | None) -> tuple[str, str]:
+def _resolve_credentials(
+    api_key: str | None,
+    model: str | None,
+    base_url: str | None = None,
+    provider: str | None = None,
+) -> tuple[str, str, str | None, str | None]:
+    """Resolve API key, model, base URL and provider name.
+
+    Priority:
+    1. Parameters passed directly.
+    2. Provider-prefixed env vars (e.g. OPENCODE_GO_API_KEY).
+    3. Generic env vars (API_BASE_URL, API_KEY, MODEL).
+    4. Legacy OpenRouter env vars (OPENROUTER_API_KEY, OPENROUTER_MODEL).
+    """
+    resolved_provider = provider
+
+    if resolved_provider is not None:
+        # Provider-prefixed mode (e.g. --provider opencode-go)
+        prefix = resolved_provider.upper().replace("-", "_")
+        resolved_base = base_url or os.environ.get(f"{prefix}_BASE_URL")
+        key = api_key or os.environ.get(f"{prefix}_API_KEY")
+        mdl = model or os.environ.get(f"{prefix}_MODEL")
+
+        # If provider-specific vars are missing, fall through to generic/legacy
+        if key and mdl:
+            return key, mdl, resolved_base, resolved_provider
+
+    # Generic provider mode (base_url or API_BASE_URL set)
+    resolved_base = base_url or os.environ.get("API_BASE_URL")
+    if resolved_base is not None:
+        key = api_key or os.environ.get("API_KEY") or os.environ.get("OPENROUTER_API_KEY")
+        if not key:
+            raise ValueError(
+                "No API key provided. Pass api_key=... or set API_KEY / OPENROUTER_API_KEY."
+            )
+        mdl = model or os.environ.get("MODEL") or os.environ.get("OPENROUTER_MODEL")
+        if not mdl:
+            raise ValueError(
+                "No model specified. Pass model=... or set MODEL / OPENROUTER_MODEL."
+            )
+        return key, mdl, resolved_base, resolved_provider
+
+    # Legacy OpenRouter mode (default)
     key = api_key or os.environ.get("OPENROUTER_API_KEY")
     if not key:
         raise ValueError(
@@ -72,7 +114,7 @@ def _resolve_credentials(api_key: str | None, model: str | None) -> tuple[str, s
         raise ValueError(
             "No model specified. Pass model=... or set OPENROUTER_MODEL."
         )
-    return key, mdl
+    return key, mdl, None, resolved_provider
 
 
 # ---------------------------------------------------------------------------
@@ -298,6 +340,8 @@ async def convert(
     toc:           bool              = False,
     show_progress: bool              = True,
     resume_path:   str | Path | None = None,
+    base_url:      str | None        = None,
+    provider:      str | None        = None,
 ) -> str:
     """Convert a PDF or image(s) to Markdown using an OpenRouter vision LLM.
 
@@ -308,9 +352,11 @@ async def convert(
         - Path to a single **image** (PNG, JPG, WEBP, GIF, BMP, TIFF).
         - **List** of image paths → processed concurrently, assembled in order.
     api_key:
-        OpenRouter API key.  Falls back to ``OPENROUTER_API_KEY`` env var.
+        API key. Falls back to ``OPENROUTER_API_KEY`` (legacy) or ``API_KEY``
+        env var when ``base_url`` is set.
     model:
-        OpenRouter model ID.  Falls back to ``OPENROUTER_MODEL`` env var.
+        Model ID. Falls back to ``OPENROUTER_MODEL`` (legacy) or ``MODEL``
+        env var when ``base_url`` is set.
     output_path:
         Where to write the ``.md`` file.  Omit to return only the string.
     pages:
@@ -336,13 +382,24 @@ async def convert(
         Print a rich progress bar to stderr.  Default ``True``.
     resume_path:
         PDF only — path to an existing ``.md.partial`` file to resume from.
+    base_url:
+        Custom LLM API base URL (e.g. ``https://opencode.ai/zen/go/v1/chat/completions``).
+        When provided the provider is auto-detected and headers are adapted.
+        Falls back to ``API_BASE_URL`` env var.  Omit to use OpenRouter.
+    provider:
+        Provider preset name: ``"openrouter"``, ``"opencode-go"``, ``"opencode-zen"``.
+        When set, credentials are read from prefixed env vars
+        (e.g. ``OPENCODE_GO_API_KEY``, ``OPENCODE_GO_MODEL``).
+        This takes precedence over generic ``API_KEY`` / ``API_BASE_URL`` vars.
 
     Returns
     -------
     str
         The complete Markdown document.
     """
-    key, mdl = _resolve_credentials(api_key, model)
+    key, mdl, resolved_base, resolved_provider = _resolve_credentials(
+        api_key, model, base_url, provider
+    )
 
     # ── Dispatch: list of images ──────────────────────────────────────────────
     if isinstance(input, list):
@@ -353,6 +410,8 @@ async def convert(
         config = ConversionConfig(
             api_key=key, model=mdl, grounding=False, ocr_mode=True,
             prompt_path=Path(prompt_path) if prompt_path else None,
+            base_url=resolved_base,
+            provider=resolved_provider,
         )
         if show_progress:
             _console.print(f"[bold]pdf-to-md[/bold] · {len(paths)} images · model: {mdl}")
@@ -378,6 +437,8 @@ async def convert(
         config      = ConversionConfig(
             api_key=key, model=mdl, grounding=False, ocr_mode=True,
             prompt_path=Path(prompt_path) if prompt_path else None,
+            base_url=resolved_base,
+            provider=resolved_provider,
         )
         if show_progress:
             _console.print(f"[bold]pdf-to-md[/bold] · {path.name} · model: {mdl}")
@@ -420,6 +481,8 @@ async def convert(
         image_format = image_format,
         jpeg_quality = jpeg_quality,
         prompt_path  = Path(prompt_path) if prompt_path else None,
+        base_url     = resolved_base,
+        provider     = resolved_provider,
     )
 
     if show_progress:
@@ -446,8 +509,10 @@ async def convert(
 def convert_sync(
     input: str | Path | list[str | Path],
     *,
-    api_key: str | None = None,
-    model:   str | None = None,
+    api_key:  str | None = None,
+    model:    str | None = None,
+    base_url: str | None = None,
+    provider: str | None = None,
     **kwargs,
 ) -> str:
     """Synchronous wrapper around :func:`convert`.
@@ -455,4 +520,6 @@ def convert_sync(
     Identical parameters. Use in scripts or notebooks; use ``await convert(...)``
     inside async code.
     """
-    return asyncio.run(convert(input, api_key=api_key, model=model, **kwargs))
+    return asyncio.run(
+        convert(input, api_key=api_key, model=model, base_url=base_url, provider=provider, **kwargs)
+    )

@@ -12,7 +12,14 @@ from .throttle import AdaptiveThrottler
 
 logger = logging.getLogger(__name__)
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+_DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+# Default base URLs for known providers
+_PROVIDER_DEFAULTS: dict[str, str] = {
+    "openrouter": "https://openrouter.ai/api/v1/chat/completions",
+    "opencode-go": "https://opencode.ai/zen/go/v1/chat/completions",
+    "opencode-zen": "https://opencode.ai/zen/v1/chat/completions",
+}
 
 # Retry delays (seconds) on transient errors — 429s are handled by the
 # throttler, but we still retry them here so the page doesn't just fail.
@@ -23,6 +30,37 @@ _SYSTEM_PROMPT = (
     "You are a precise document transcription engine. "
     "Convert the provided image into clean, faithful, structured Markdown."
 )
+
+
+def _detect_provider(url: str) -> str:
+    """Infer provider name from the API base URL."""
+    lowered = url.lower()
+    if "openrouter.ai" in lowered:
+        return "openrouter"
+    if "opencode.ai" in lowered:
+        return "opencode-go"
+    return "generic"
+
+
+def _resolve_api_url(config: ConversionConfig) -> str:
+    """Return the full chat-completions URL to use."""
+    if config.base_url is not None:
+        return config.base_url
+    if config.provider is not None and config.provider.lower() in _PROVIDER_DEFAULTS:
+        return _PROVIDER_DEFAULTS[config.provider.lower()]
+    return _DEFAULT_OPENROUTER_URL
+
+
+def _build_headers(config: ConversionConfig) -> dict[str, str]:
+    """Build request headers tailored to the detected provider."""
+    provider = _detect_provider(_resolve_api_url(config))
+    headers: dict[str, str] = {
+        "Authorization": f"Bearer {config.api_key}",
+        "Content-Type": "application/json",
+    }
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "pdf-to-md-converter"
+    return headers
 
 
 def _resolve_prompt_path(config: ConversionConfig) -> Path:
@@ -168,24 +206,23 @@ async def _call_api(
         ],
     }
 
-    headers = {
-        "Authorization": f"Bearer {config.api_key}",
-        "HTTP-Referer": "pdf-to-md-converter",
-        "Content-Type": "application/json",
-    }
+    url = _resolve_api_url(config)
+    headers = _build_headers(config)
 
     async with httpx.AsyncClient(timeout=120.0) as client:
-        response = await client.post(OPENROUTER_URL, json=payload, headers=headers)
+        response = await client.post(url, json=payload, headers=headers)
+
+    provider = _detect_provider(url)
+    provider_label = provider.replace("-", " ").title()
 
     if response.status_code == 401:
         raise FatalAPIError("Invalid API key (HTTP 401).")
     if response.status_code == 402:
-        raise FatalAPIError("Insufficient credits on OpenRouter account (HTTP 402).")
+        raise FatalAPIError(f"Insufficient credits on {provider_label} account (HTTP 402).")
     if response.status_code == 404:
         raise FatalAPIError(
-            f"Model not found on OpenRouter (HTTP 404). "
-            f"Check that '{config.model}' is a valid model ID with vision support "
-            f"at https://openrouter.ai/models"
+            f"Model not found on {provider_label} (HTTP 404). "
+            f"Check that '{config.model}' is a valid model ID with vision support."
         )
     if response.status_code == 429:
         raise RateLimitError("Rate limited (HTTP 429).")

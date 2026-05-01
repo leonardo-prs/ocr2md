@@ -1,7 +1,7 @@
 [project]
 name = "pdf2md"
 version = "0.1.0"
-description = "Convert PDFs and images to Markdown using a vision LLM via OpenRouter"
+description = "Convert PDFs and images to Markdown using a vision LLM (OpenRouter, Opencode Go, or any OpenAI-compatible provider)"
 requires-python = ">=3.12"
 dependencies = [
     "pymupdf>=1.24.0",

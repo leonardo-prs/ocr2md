@@ -25,7 +25,7 @@ from .converter import FatalAPIError
 
 app = typer.Typer(
     name="pdf2md",
-    help="Convert PDFs and images to Markdown using a vision LLM via OpenRouter.",
+    help="Convert PDFs and images to Markdown using a vision LLM.",
     add_completion=False,
     no_args_is_help=True,
 )
@@ -85,7 +85,7 @@ def main(
         Optional[str],
         typer.Option(
             "--model",
-            help="OpenRouter model ID. Overrides the OPENROUTER_MODEL env var.",
+            help="Model ID. Overrides the OPENROUTER_MODEL / MODEL env var.",
             show_default=False,
         ),
     ] = None,
@@ -93,7 +93,25 @@ def main(
         Optional[str],
         typer.Option(
             "--key",
-            help="OpenRouter API key. Overrides the OPENROUTER_API_KEY env var.",
+            help="API key. Overrides the OPENROUTER_API_KEY / API_KEY env var.",
+            show_default=False,
+        ),
+    ] = None,
+    base_url: Annotated[
+        Optional[str],
+        typer.Option(
+            "--base-url",
+            help="Custom LLM API base URL. Overrides the provider default and API_BASE_URL env var.",
+            show_default=False,
+        ),
+    ] = None,
+    provider: Annotated[
+        Optional[str],
+        typer.Option(
+            "--provider",
+            help="Provider preset: openrouter, opencode-go, opencode-zen. "
+                 "When set, credentials are read from prefixed env vars (e.g. OPENCODE_GO_API_KEY). "
+                 "Overrides the generic API_KEY / API_BASE_URL vars.",
             show_default=False,
         ),
     ] = None,
@@ -170,6 +188,8 @@ def main(
             src,
             api_key=key,
             model=model,
+            base_url=base_url,
+            provider=provider,
             output_path=output,
             pages=pages,
             dpi=dpi,
