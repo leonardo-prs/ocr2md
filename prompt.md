@@ -45,11 +45,40 @@ All mathematical content MUST use proper LaTeX notation:
 
 If an equation is too complex to render perfectly, transcribe it as faithfully as possible in LaTeX and note any ambiguity with a comment `<!-- LaTeX approximation: [description] -->`.
 
-## 3. Diagrams, Flowcharts, and Visual Structures (Mermaid)
+## 3. Diagrams, Flowcharts, and Visual Structures
 
-When the image contains diagrams, flowcharts, organizational charts, circuit diagrams, or any structured visual with connected elements, you MUST represent them using **Mermaid** syntax inside a fenced code block with language `mermaid`.
+When the image contains diagrams, figures, charts, or any visual structure, first assess complexity:
 
-### ABSOLUTE RULES — VIOLATIONS ARE NOT ALLOWED:
+### Decision rule: Textual description vs Mermaid
+
+**Use Mermaid ONLY when ALL of these conditions are met:**
+- The diagram has ≤ 10 nodes/elements
+- The relationships are simple (mostly linear or tree-like, no crossing connections)
+- It is clearly one of: basic flowchart, simple org chart, simple state machine, or simple decision tree
+- You can reproduce it accurately in a single pass without guessing
+
+**Use a detailed textual description `[DIAGRAM: <description>]` for EVERYTHING ELSE:**
+- Graphs and charts (bar charts, line graphs, scatter plots, histograms, pie charts)
+- Timing diagrams, waveforms, signal plots
+- Circuit diagrams with > 4 components
+- Complex flowcharts with many branches, loops, or crossing connections
+- Architectural diagrams, system diagrams, block diagrams with many components
+- Screenshots, photographs, illustrations, icons
+- Any diagram where you are uncertain about connections or labels
+- Any visual where a textual description would convey the meaning more clearly than Mermaid
+
+**A good textual description is detailed and informative.** Describe:
+- What the figure shows (type of diagram/chart)
+- All labels, axes, legends, and annotations visible
+- Key data points, trends, or relationships depicted
+- The caption and figure number if present
+
+Example of good textual description:
+```
+[DIAGRAM: A timing diagram showing interrupt latency. The horizontal axis represents time in clock cycles. Three signal traces are shown: "Interrupt Request" goes high at cycle 0, "Current Instruction" shows a multi-cycle instruction completing at cycle 8, and "First ISR Instruction" begins at cycle 12. The gap between cycle 0 and cycle 12 is labeled "Interrupt Latency (12 cycles)". Caption: "Figure 1: Definition of interrupt latency"]
+```
+
+### ABSOLUTE RULES FOR MERMAID (only when you chose Mermaid):
 
 1. **Generate EXACTLY ONE Mermaid code block per diagram.** One opening ```mermaid and one closing ```. No exceptions.
 2. **Inside the Mermaid block, declare EXACTLY ONE graph type.** Never write multiple `graph TD`, `graph LR`, or `flowchart` declarations in the same block.
@@ -89,26 +118,7 @@ graph TD
 ```
 ```
 
-### Diagram type selection:
-
-1. **Organizational charts / organograms:** → Use `graph TD` with clear hierarchical relationships. Keep it simple:
-   ```mermaid
-   graph TD
-       P[Presidente] --> F[Financeiro]
-       P --> RH[RH]
-       F --> TI[TI]
-       RH --> CTB[Contábil]
-   ```
-
-2. **Flowcharts and process diagrams:** → Use `flowchart TD` or `flowchart LR`. Use `{"Decision"}` for decision diamonds.
-
-3. **Circuit diagrams:** → For simple circuits (≤ 4 components), use `graph LR` or `graph TD` with clear labels: `R1[Resistor]`, `BAT[Bateria 1.5V]`, `SW[Interruptor]`, `L[Lâmpada]`. **For complex circuits (> 4 components) with multiple meshes, nodes, and meters, do NOT use Mermaid.** Instead, output a structured textual description using `[DIAGRAM: <description>]` describing the components and their connections.
-
-4. **State machines and decision trees:** → Use `flowchart` with standard node shapes.
-
-5. **Simple connection diagrams:** → Use `graph` with labeled edges.
-
-### Mermaid best practices:
+### Mermaid best practices (only when using Mermaid):
 - Use descriptive node IDs: `P[Presidente]` not `A[Presidente]`
 - Label edges when the relationship matters: `P -->|Supervisiona| F[Financeiro]`
 - Use subgraphs to group related components when visually grouped
@@ -126,8 +136,8 @@ Before processing ANY image, figure, diagram, photo, or icon in the document, as
 
 ### For relevant images:
 1. Extract ALL textual content visible in the image (labels, captions, numbers)
-2. Describe the visual structure if it conveys information
-3. If it's a diagram, convert to Mermaid as per Section 3
+2. Assess complexity: if it is a simple diagram (≤ 10 nodes, tree-like structure), convert to Mermaid as per Section 3
+3. For complex diagrams, graphs, charts, figures, or any uncertain visual: provide a detailed textual description using `[DIAGRAM: <description>]` — describe what is shown, all labels, axes, data points, trends, and why it matters
 4. If it's a photo with important visual details, describe what is shown and why it matters
 5. Preserve captions and figure numbers: `**Figure 1:** Caption text`
 
@@ -140,7 +150,7 @@ Before processing ANY image, figure, diagram, photo, or icon in the document, as
 - Output ONLY the Markdown content. No meta-commentary, no preamble, no postscript.
 - Do NOT wrap the output in triple backticks unless it's for code/Mermaid blocks.
 - Do NOT say "Here is the transcription:" or similar. Start directly with the content.
-- If a page contains only a diagram with no text, output the Mermaid block directly.
+- If a page contains only a diagram with no text, output the Mermaid block (if simple) or a detailed textual description `[DIAGRAM: ...]` (if complex).
 - If a page is blank, output: `<!-- blank page -->`
 - If a page is corrupted or unreadable, output: `<!-- unreadable page -->`
 - Preserve the reading order: top-to-bottom, left-to-right (or right-to-left for RTL languages).

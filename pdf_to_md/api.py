@@ -39,7 +39,19 @@ from .models import ConversionConfig, PageResult
 from .rasterizer import get_page_count, get_page_image
 from .throttle import AdaptiveThrottler
 
-load_dotenv()
+def _load_env(env_file: str | Path | None = None) -> None:
+    """Load .env file with priority: explicit path > CWD .env > nothing."""
+    import sys
+    if env_file is not None:
+        path = Path(env_file).expanduser()
+        if not path.exists():
+            raise FileNotFoundError(f"Env file not found: {path}")
+        load_dotenv(dotenv_path=path)
+        return
+
+    cwd_env = Path.cwd() / ".env"
+    if cwd_env.exists():
+        load_dotenv(dotenv_path=cwd_env)
 
 logger = logging.getLogger(__name__)
 _console = Console(stderr=True)
@@ -342,6 +354,7 @@ async def convert(
     resume_path:   str | Path | None = None,
     base_url:      str | None        = None,
     provider:      str | None        = None,
+    env_file:      str | Path | None = None,
 ) -> str:
     """Convert a PDF or image(s) to Markdown using an OpenRouter vision LLM.
 
@@ -391,12 +404,17 @@ async def convert(
         When set, credentials are read from prefixed env vars
         (e.g. ``OPENCODE_GO_API_KEY``, ``OPENCODE_GO_MODEL``).
         This takes precedence over generic ``API_KEY`` / ``API_BASE_URL`` vars.
+    env_file:
+        Path to a ``.env`` file with credentials. Takes precedence over a
+        ``.env`` in the current working directory.
 
     Returns
     -------
     str
         The complete Markdown document.
     """
+    _load_env(env_file)
+
     key, mdl, resolved_base, resolved_provider = _resolve_credentials(
         api_key, model, base_url, provider
     )
@@ -513,6 +531,7 @@ def convert_sync(
     model:    str | None = None,
     base_url: str | None = None,
     provider: str | None = None,
+    env_file: str | Path | None = None,
     **kwargs,
 ) -> str:
     """Synchronous wrapper around :func:`convert`.
@@ -521,5 +540,5 @@ def convert_sync(
     inside async code.
     """
     return asyncio.run(
-        convert(input, api_key=api_key, model=model, base_url=base_url, provider=provider, **kwargs)
+        convert(input, api_key=api_key, model=model, base_url=base_url, provider=provider, env_file=env_file, **kwargs)
     )

@@ -152,6 +152,14 @@ def main(
             help="Show/hide the progress bar on stderr.",
         ),
     ] = True,
+    env: Annotated[
+        Optional[Path],
+        typer.Option(
+            "-e", "--env",
+            help="Path to a .env file with credentials. Overrides any .env in the current directory.",
+            show_default=False,
+        ),
+    ] = None,
 ) -> None:
     # ── Validate inputs ───────────────────────────────────────────────────────
     for p in input:
@@ -200,6 +208,7 @@ def main(
             toc=toc,
             show_progress=show_progress,
             resume_path=resume,
+            env_file=env,
         )
     except FileNotFoundError as e:
         typer.echo(f"Error: {e}", err=True)

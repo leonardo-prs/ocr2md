@@ -68,12 +68,18 @@ def _resolve_prompt_path(config: ConversionConfig) -> Path:
 
     Priority:
     1. config.prompt_path (user override via --prompt)
-    2. prompt.md in the project root (package directory)
+    2. prompt.md in the current working directory
+    3. prompt.md in the package directory (fallback for bundled installs)
     """
     if config.prompt_path is not None:
         return Path(config.prompt_path)
 
-    # Project root = directory where this file lives (pdf_to_md/)
+    # First, check the current working directory
+    cwd_prompt = Path.cwd() / "prompt.md"
+    if cwd_prompt.exists():
+        return cwd_prompt
+
+    # Fall back to the package directory
     pkg_dir = Path(__file__).resolve().parent
     project_root = pkg_dir.parent
     default_prompt = project_root / "prompt.md"
